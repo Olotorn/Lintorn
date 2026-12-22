@@ -25,6 +25,13 @@ def premier_json(texte: str) -> dict | None:
     return objet if isinstance(objet, dict) else None
 
 
+# Quand AUCUNE faille n'a de version corrigée : conseiller la commande de mise à
+# jour enverrait lancer quelque chose qui n'a rien à installer.
+AUCUN_CORRECTIF = ", aucun correctif publie"
+RIEN_A_INSTALLER = ("Rien à installer pour l'instant : aucune version corrigée n'est publiée. "
+                    "Relance l'audit de temps en temps, ou remplace le paquet si la faille te concerne.")
+
+
 # ⚠️ Un titre d'avis ou un nom de paquet vient de L'EXTÉRIEUR — un registre,
 # une base publique. Un saut de ligne suivi de `## [ OK ]` y injectait une
 # fausse section verte, qu'un humain ou un assistant IA aurait pu croire. Dans

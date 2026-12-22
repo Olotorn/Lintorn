@@ -26,21 +26,20 @@ def _controles_du_modele() -> list[tuple[str, str, bool]]:
     `django_check` et `migrations` sont devenus opt-in sans y être ajoutés :
     un projet Django recevait une config qui ne les nommait jamais.
     """
-    return [
-        ("tests", "pytest — EXECUTE le code du projet", bool(config.PY_RACINE)),
-        ("django_check", "manage.py check — IMPORTE settings.py et les apps",
-         bool(config.BACKEND)),
-        ("migrations", "makemigrations --check — meme import", bool(config.BACKEND)),
-        ("donnees_metier", "manage.py verifier_donnees — ouvre la BASE",
-         config.DONNEES_METIER),
-        ("deploy", "check --deploy — bruyant tant qu'on est en dev", bool(config.BACKEND)),
-        ("code_mort", "vulture — consultatif, beaucoup de faux positifs", bool(config.PY_RACINE)),
-        ("failles", "pip-audit — sort sur le RESEAU", bool(config.PY_RACINE)),
-        ("failles_npm", "npm audit — sort sur le RESEAU",
-         bool(config.FRONTEND and (config.FRONTEND / config.VERROU_NPM).is_file())),
-        ("failles_osv", "osv-scanner, les autres langages — sort sur le RESEAU",
-         bool(config.ECOSYSTEMES_OSV)),
-    ]
+    python, django = bool(config.PY_RACINE), bool(config.BACKEND)
+    pertinents = {
+        "tests": python,
+        "tests_par_bloc": python,
+        "django_check": django,
+        "migrations": django,
+        "donnees_metier": config.DONNEES_METIER,
+        "deploy": django,
+        "code_mort": python,
+        "failles": python,
+        "failles_npm": bool(config.FRONTEND and (config.FRONTEND / config.VERROU_NPM).is_file()),
+        "failles_osv": bool(config.ECOSYSTEMES_OSV),
+    }
+    return [(cle, role, pertinents[cle]) for cle, role in config.ROLES_DES_CONTROLES.items()]
 
 
 def _modele_python() -> list[str]:
@@ -50,6 +49,7 @@ def _modele_python() -> list[str]:
     un » poussait un projet PHP ou C# à une action inutile, et contredisait
     le rapport, qui disait lui-même qu'il n'y avait rien à vérifier.
     """
+    casse = config.VENV_CASSE if config.VENV_PROJET is None else None
     titre = "# ── Le python qui audite ─────────────────────────────────────────────"
     if config.PY_RACINE is None:
         raison = ("# Des fichiers .py, mais ni pyproject.toml ni equivalent : les outils"
@@ -57,6 +57,10 @@ def _modele_python() -> list[str]:
                   "# Aucun code Python dans ce projet : ruff, pytest et pip-audit")
         return [titre, raison,
                 "# ne tournent pas, il n'y a donc aucun venv a chercher. Rien a regler."]
+    if casse:
+        return [titre, f"# VENV CASSE : {chemins.relatif(casse.dossier)} est la, mais son Python a change ou disparu.",
+                "# Les outils Python ne tournent pas tant qu'il n'est pas reconstruit :",
+                "# `lintorn` et `lintorn outils` disent comment."]
     return [
         titre,
         "# ruff, pytest et pip-audit doivent tourner avec le venv DU PROJET :",
@@ -199,6 +203,8 @@ def init(ecraser: bool = False) -> int:
         '# cwd      = "."                              # le dossier d\'ou la lancer',
         "# bloquant = false                            # true = un probleme bloque le push",
         "# lent     = false                            # true = sautee par le hook",
+        "# par_bloc = false                            # true = en rapide, relancee seulement",
+        "#                                             # si un fichier de `cwd` a change",
         "",
     ]
 

@@ -345,6 +345,23 @@ def test_h11b_une_faille_citee_deux_fois_ne_s_affiche_qu_une_fois(tmp_path, monk
     assert rapporte.detail.count("PYSEC-1") == 1
 
 
+@pytest.mark.parametrize("appliquer", [False, True])
+def test_h11c_sans_correctif_la_commande_n_installe_rien(tmp_path, monkeypatch, capsys, appliquer):
+    rapport = json.dumps({"dependencies": [{"name": "requests", "version": "2.5.0",
+                                            "vulns": [{"id": "X", "fix_versions": []}]}]})
+    monkeypatch.setattr(subprocess, "run",
+                        lambda *_, **__: subprocess.CompletedProcess([], 1, rapport, ""))
+    monkeypatch.setattr(config, "BACKEND", None)
+    monkeypatch.setattr(config, "PY_RACINE", tmp_path)
+    monkeypatch.setattr(config, "VENV_PROJET", tmp_path / ".venv")
+
+    assert lintorn.commandes.securite.maj_securite(appliquer=appliquer) == 0
+
+    sortie = capsys.readouterr().out
+    assert "SANS correctif publie : requests" in sortie and "Rien a installer" in sortie
+    assert "--appliquer" not in sortie and "Installation..." not in sortie
+
+
 def test_h12_le_repinglage_garde_les_commentaires_et_les_noms_souples(tmp_path, monkeypatch):
     """`requests==2.5.0  # client HTTP` n'était pas repinglé, mais annoncé."""
     monkeypatch.setattr(config, "RACINE", tmp_path)
@@ -847,9 +864,10 @@ def test_err6_un_chemin_de_la_machine_cite_dans_la_doc_ne_bloque_pas(tmp_path, m
 
     resultat = lintorn.controles.projet.doc_vs_code._verifier_documents("t", [doc], bloquant_possible=True)
 
-    assert resultat.statut == "VERIF"
+    assert resultat.statut == "INDISPONIBLE", "un seul chemin, et il n'est pas verifiable"
     assert resultat.bloquant is False
-    assert "hors du depot" in resultat.detail
+    assert "1 hors du depot" in resultat.resume
+    assert "~/.config/outil/reglages.toml" in resultat.detail
 
 
 def test_err6_les_tests_d_un_tests_py_django_existent_aussi(tmp_path, monkeypatch):

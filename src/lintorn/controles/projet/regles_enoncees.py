@@ -74,14 +74,33 @@ _RX_MARQUEUR_REGLE = re.compile(
     r"\*\*\s*(r[eè]gle|convention|interdit|obligatoire|rule)", re.I)
 
 
-def _signe(texte: str) -> str:
-    r"""Réduit un texte à ses lettres et chiffres, en minuscules.
+def _mots_du_code(texte: str) -> list[str]:
+    """Les mots entiers d'un code. `_` en fait partie : `UPDATE` n'est pas dans `update_fields`.
 
-    Permet de rapprocher `axios.create()` (dans la doc) de `axios\.create\(`
-    (une regex du regles.toml) sans se battre avec les échappements : les deux
-    donnent « axioscreate ».
+    Le `|` d'une regex est gardé : `foo|bar` ne cherche pas `foo.bar`.
     """
-    return re.sub(r"[^0-9a-zà-ÿ]+", "", texte.lower())
+    return re.findall(r"\w+|\|", texte)
+
+
+def _cherche_le_code(motif: re.Pattern[str], cite: str) -> bool:
+    r"""Ce motif cherche-t-il le code `cite` ? Ses mots, entiers, à la suite, dans la même casse.
+
+    `axios.create()` (dans la doc) est cherché par `axios\.create\(`. Un bout
+    de mot ne prouve rien : `UPDATE` n'est pas surveillé par `update_fields`,
+    et le croire ferait disparaître du rapport une règle que rien ne vérifie.
+    """
+    # `\b` et `\s` sont des consignes de regex, pas des lettres ; `\.` est un point.
+    lisible = re.sub(r"\\(.)", lambda m: " " if m[1].isalnum() else m[1],
+                     motif.pattern, flags=re.DOTALL)
+    cites, cherches = _mots_du_code(cite), _mots_du_code(lisible)
+    if motif.flags & re.IGNORECASE:
+        cites = [mot.lower() for mot in cites]
+        cherches = [mot.lower() for mot in cherches]
+    # Trop court pour désigner quoi que ce soit : `id`, `py`, `any`.
+    if sum(len(mot) for mot in cites) < 4:
+        return False
+    return any(cherches[debut:debut + len(cites)] == cites
+               for debut in range(len(cherches) - len(cites) + 1))
 
 
 def regles_enoncees() -> list[tuple[str, int, str, list[str]]]:
@@ -195,11 +214,10 @@ def regles_sans_controle() -> list[tuple[str, int, str, list[str]]]:
     1. `source = "CLAUDE.md#debut de la phrase"` dans le regles.toml : un
        lien EXPLICITE, posé par `lintorn regles` ou à la main (voir
        `ligne_designee`). Aucune ambiguïté possible.
-    2. sinon, un identifiant de la ligne se retrouve dans le nom ou le motif
-       d'une règle configurée. Heuristique, volontairement indulgente : mieux
-       vaut taire une règle déjà surveillée que crier au trou sur une règle
-       qui l'est — un contrôle qui crie trop est un contrôle qu'on n'ouvre
-       plus.
+    2. sinon, un code cité par la ligne se retrouve, en mots entiers, dans le
+       motif d'une règle configurée (voir `_cherche_le_code`). Heuristique :
+       un motif trop tortueux pour s'y reconnaître (`[Pp]rint`) laisse la
+       règle au rapport, et c'est `source` qui fait le lien.
 
     ⚠️ Un `source` qui ne désigne plus rien (la phrase a changé, ou la doc a
     bougé d'une ligne sous un `CLAUDE.md:23`) fait RÉAPPARAÎTRE la règle
@@ -212,24 +230,17 @@ def regles_sans_controle() -> list[tuple[str, int, str, list[str]]]:
         for regle in config.REGLES_MAISON if regle.get("source")
     }
 
-    # La « signature » de ce qui DÉTECTE : le nom et le motif, rien d'autre.
-    #
-    # ⚠️ Le champ `regle` en est volontairement ABSENT. C'est de la prose, et
-    # elle cite souvent la doc (« CLAUDE.md : … ») : une règle parlant de
-    # `.claude/` s'y appariait par simple coïncidence de sous-chaîne
-    # (« claude » ⊂ « claudemd ») et passait pour couverte. Un faux
-    # « couvert » est pire qu'un faux trou : il fait disparaître du rapport
-    # une règle que rien ne surveille.
-    signature = _signe(" ".join(
-        f"{regle['nom']} {regle['motif'].pattern}" for regle in config.REGLES_MAISON
-    ))
+    # ⚠️ Le MOTIF seul : c'est lui qui détecte. Le nom et le champ `regle` sont
+    # de la prose, où un mot se retrouve par hasard : `main`, la branche, dans
+    # « reconstruit à la main ». Un faux « couvert » est pire qu'un faux trou :
+    # il fait disparaître du rapport une règle que rien ne surveille.
+    motifs = [regle["motif"] for regle in config.REGLES_MAISON]
 
     restantes = []
     for relatif, numero, phrase, jetons in enoncees:
         if f"{relatif}:{numero}" in sources:
             continue
-        signes = [_signe(jeton) for jeton in jetons]
-        if any(len(signe) >= 4 and signe in signature for signe in signes):
+        if any(_cherche_le_code(motif, jeton) for motif in motifs for jeton in jetons):
             continue
         restantes.append((relatif, numero, phrase, jetons))
 
@@ -345,6 +356,9 @@ def controle_regles_declarees() -> Resultat:
         "",
         "`lintorn regles` prepare les blocs `[[regles]]` a completer : un `motif`,",
         "ou la raison d'un `hors_portee`, une ligne par regle.",
+        "",
+        "Une regle de `regles.toml` la surveille deja ? Ajoute-lui",
+        f'`source = "{sans_controle[0][0]}#debut de la phrase"` : le lien est alors certain.',
         "",
     ]
     if fantomes:

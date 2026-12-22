@@ -82,6 +82,7 @@ Lintorn ne te laisse jamais croire qu'une chose a été vérifiée quand elle ne
 | **Doc vs code** | chaque chemin cité dans ta documentation existe encore |
 | **Mémoire IA vs code** | même traitement pour la mémoire persistante de ton assistant |
 | **Fraîcheur des mémoires** | une mémoire qui cite du code modifié depuis sa dernière vérification |
+| **Ménage de la mémoire** | au bout de 20 push, te rappelle de faire relire toute sa mémoire à ton assistant. `lintorn menage` note que c'est fait |
 | **Règles maison** | tes propres conventions, appliquées mécaniquement |
 | **Énoncé vs contrôlé** | les règles écrites dans CLAUDE.md qu'aucun contrôle ne fait respecter |
 | **Python** | ruff, `requirements.txt` vs venv, migrations manquantes, `manage.py check`, pytest, pip-audit, vulture |
@@ -189,6 +190,16 @@ Ceux-là sont **opt-in** : `tests` (exécute ton code), `django_check` et `migra
 `failles_osv` (réseau), `donnees_metier` (ouvre ta base), `code_mort` et `deploy` (bruyants
 pendant le développement). `lintorn outils` te les propose un par un.
 
+Tu n'en veux pas un ? Dis pourquoi à côté de son `false` :
+
+```toml
+[controles]
+deploy = false   # remplacé par ma commande deploy_prod
+```
+
+`lintorn outils` ne te le proposera plus. Il reste affiché « coupe par toi », avec ta note, dans
+`lintorn outils` et dans le rapport. Pour le rallumer, mets `true` sur sa ligne.
+
 Le contrôle `Configuration (Lintorn)` liste ceux qui s'appliquent à ton projet et que tu n'as
 pas encore accordés. Il signale aussi une clé mal tapée, une clé activée sur un projet qui n'a
 rien à lui faire contrôler (`failles_npm` sans package-lock.json), et une valeur du mauvais
@@ -216,13 +227,15 @@ chose.
 
 | Fichiers | Écrits par | Ils restent jusqu'à |
 |---|---|---|
-| `.lintorn/rapport.md` et `.lintorn/rapport.html` | tes commandes (`lintorn`, `lintorn rapide`, `lintorn doc`…) | ta prochaine commande |
+| `.lintorn/rapport.md` et `.lintorn/rapport.html` | `lintorn` et `lintorn rapide` | ton prochain `lintorn` ou `lintorn rapide` |
+| `.lintorn/rapport-doc.md` et `.lintorn/rapport-doc.html` | `lintorn doc`, qui ne regarde que la documentation | ton prochain `lintorn doc` |
 | `.lintorn/rapport-push.md` et `.lintorn/rapport-push.html` | le hook, à chaque push | ton prochain push |
 
-L'en-tête de chaque rapport dit d'où il vient : « pendant un push » ou « hors push ».
+L'en-tête de chaque rapport dit d'où il vient : « pendant un push », « hors push », ou
+« la documentation seulement ».
 
 `lintorn rapport` ouvre le dernier dans ton navigateur, `lintorn rapport-push` celui de ton
-dernier push. Un rapport versionné dans le dépôt n'est pas ouvert : il n'a pas été écrit par
+dernier push, `lintorn rapport-doc` celui de la doc. Un rapport versionné dans le dépôt n'est pas ouvert : il n'a pas été écrit par
 Lintorn sur ta machine, et un dépôt piégé pourrait y mettre un faux rapport tout vert.
 `lintorn status` donne la date de chacun, et ce qu'il a trouvé.
 
@@ -403,6 +416,51 @@ avec une version exacte (`django==5.0`) est comparée à la version installée ;
 tire une de tes dépendances n'est pas signalé, pip l'installera partout. Sauf si ton code
 l'importe lui-même : ce que tu importes se déclare.
 
+### Ne pas relancer des tests pour rien
+
+Des tests peuvent prendre plusieurs minutes, alors que tu n'as touché qu'à l'autre moitié du
+projet. Avec le tri par bloc, `lintorn rapide` ne les relance que si quelque chose a changé
+dans leur dossier. C'est éteint par défaut. `lintorn bloc` l'allume, en te demandant outil par
+outil, et `lintorn bloc --rm` l'éteint. Dans la config, ça donne :
+
+```toml
+[controles]
+tests          = true
+tests_par_bloc = true      # pytest
+
+[[commandes]]
+cle      = "vitest"
+titre    = "Tests front (vitest)"
+cmd      = ["npx", "vitest", "run"]
+cwd      = "front"          # le bloc : le dossier que Lintorn surveille
+par_bloc = true
+```
+
+Un outil qui n'est pas relancé ne s'affiche jamais `[ OK ]` : il n'a pas tourné, et Lintorn le dit.
+
+```console
+[ -- ] Tests (pytest)   NON RELANCE (mode --rapide) - rien n'a change dans api depuis le vert de 15:58 : 663 test(s) passe(s)
+```
+
+Ce qui fait repartir les tests :
+
+- un fichier du dossier modifié, ajouté ou supprimé ;
+- un `.env`, même ignoré par git, ou un réglage posé plus haut (un `pyproject.toml` à la racine) ;
+- un paquet installé ou mis à jour, un Python ou un Node remplacé ;
+- un rouge : il repart toujours, jusqu'au vert ;
+- un nouveau jour : un vert ne vaut que pour la journée ;
+- le moindre doute : si Lintorn ne peut pas tout lire, il relance et te dit pourquoi.
+
+Ce que le tri ne voit pas : un test qui lit un fichier **hors** de son dossier, ou qui dépend
+d'un service extérieur. C'est pour ça que `git push` et l'audit complet (`lintorn`) relancent
+toujours tout.
+
+Dans un projet d'un seul morceau, le bloc est le projet entier : le moindre changement relance les
+tests, et le tri ne sert que si rien n'a bougé.
+
+Et si un test part en boucle ? Chaque outil a dix minutes. Au-delà, Lintorn l'arrête, lui et
+ce qu'il a lancé, et le signale en erreur : si l'outil est bloquant, le push est refusé.
+
 ### Quel Python les lance
 
 Lintorn cherche le virtualenv de ton projet dans `venv/`, `.venv/` et `env/`, à la racine du
@@ -411,6 +469,20 @@ dépôt comme dans son dossier Python, et utilise l'interpréteur qu'il y trouve
 Quand il n'en trouve aucun, il se replie sur le sien, et la ligne `Python du projet (venv)`
 le dit : pip-audit et la comparaison avec `requirements.txt` portent alors sur l'environnement
 de Lintorn, pas sur celui de ton projet.
+
+#### Quand ton virtualenv est cassé
+
+Une mise à jour du système peut casser un virtualenv sans que tu y touches : il a été créé pour
+Python 3.14, le système passe à 3.15, et il ne retrouve plus ses paquets. Lintorn le voit, et te
+donne les commandes qui le reconstruisent au même endroit :
+
+```console
+[ !! ] Python du projet (venv)   venv casse : venv a ete cree pour Python 3.14, il lance Python 3.15 - a reconstruire
+```
+
+Tant qu'il n'est pas reconstruit, aucun outil Python n'est lancé, et le push est refusé. Si le
+Python visé n'existe pas du tout sur ta machine, le push passe, « SANS vérification complète » :
+c'est aussi l'aspect qu'a, vu de ta machine, un virtualenv créé dans un conteneur.
 
 Si ton virtualenv vit hors du projet (poetry, pdm, conda, pipenv), indique-le :
 
@@ -437,6 +509,7 @@ lintorn rapide               saute les outils lents (ce que lance le hook pre-pu
 lintorn doc                  le controle de documentation seul
 lintorn status               ou en est Lintorn dans ce projet, sans rien lancer ni ecrire
 lintorn rapport              ouvre le dernier rapport dans ton navigateur
+lintorn rapport-doc          ouvre celui de ton dernier lintorn doc
 lintorn rapport-push         ouvre celui de ton dernier push
 lintorn init                 genere la config de ce projet
 lintorn regles               esquisse un bloc [[regles]] par regle non couverte
@@ -448,6 +521,9 @@ lintorn hook --rm            debranche le hook et retire sa copie
 lintorn confiance            autorise Lintorn a lancer ses outils dans ce projet
 lintorn confiance --rm       retire cet accord, pour ce projet seulement
 lintorn outils               installe et active ce qui s'applique a ce projet, en demandant
+lintorn bloc                 allume le tri par bloc : rapide ne relance pas des tests pour rien
+lintorn bloc --rm            l'eteint
+lintorn menage               note que ton assistant vient de relire et nettoyer sa memoire
 lintorn pip-audit            repare : les paquets Python que pip-audit signale (a blanc)
 lintorn guide                la notice en une page : a quoi il sert, comment lire un rapport
 lintorn version              la version installee
@@ -456,7 +532,7 @@ lintorn help                 toutes les commandes
 
 Une option mal tapée n'est jamais ignorée : Lintorn s'arrête, ne lance rien, et propose
 l'option la plus proche. Une précision sans sa commande non plus : `lintorn --rm` seul te dit
-qu'il va avec `lintorn hook` ou `lintorn confiance`.
+qu'il va avec `lintorn hook`, `lintorn confiance` ou `lintorn bloc`.
 
 ## Un dépôt, plusieurs projets
 

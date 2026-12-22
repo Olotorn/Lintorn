@@ -164,11 +164,12 @@ def traduire(resultat: base.Resultat) -> base.Resultat:
     dossier = "."
     if config.FRONTEND and config.FRONTEND != config.RACINE:
         dossier = config.FRONTEND.relative_to(config.RACINE).as_posix()
+    corrigeable = any(faille.get("fixAvailable") for faille in failles.values())
     lignes += [
         "",
         f"Corriger : `npm audit fix` dans `{dossier}`, puis relancer les tests et le "
         "build. Une version MAJEURE peut casser l'application : à faire à part, en "
-        "lisant ses notes de version.",
+        "lisant ses notes de version." if corrigeable else commun.RIEN_A_INSTALLER,
     ]
 
     detail_gravites = ", ".join(
@@ -176,6 +177,7 @@ def traduire(resultat: base.Resultat) -> base.Resultat:
         for gravite, nombre in compte.items() if nombre
     )
     resultat.detail = "\n".join(lignes)
-    resultat.resume = f"{len(failles)} paquet(s) vulnerable(s) - {detail_gravites}"
+    resultat.resume = (f"{len(failles)} paquet(s) vulnerable(s) - {detail_gravites}"
+                       + ("" if corrigeable else commun.AUCUN_CORRECTIF))
     resultat.detail_markdown = True
     return resultat

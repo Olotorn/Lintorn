@@ -7,9 +7,9 @@ import os
 import re
 from pathlib import Path
 
-from .. import __version__, confiance, config, noyau
+from .. import __version__, bloc, confiance, config, noyau
 from ..base import MARQUEUR
-from ..controles.outillage import audit_complet, configuration, hook_git
+from ..controles.outillage import audit_complet, configuration, hook_git, python_projet
 from ..controles.projet import memoire_ia
 
 # L'en-tête que `rapport.markdown` écrit en tête de chaque rapport.
@@ -43,11 +43,23 @@ def afficher() -> int:
         if any(config.fautes_des_fichiers()):
             a_faire.append("lintorn corrige         pour les fautes de frappe")
 
+    if config.PY_RACINE is not None:
+        python = python_projet.controle_python_projet()
+        _ligne("Python", f"{MARQUEUR[python.statut]} {python.resume}")
+        if config.VENV_CASSE and config.VENV_PROJET is None:
+            a_faire.append("lintorn outils          les commandes qui reconstruisent le venv")
+
     _ligne("Controles", _controles(a_faire))
+    if bloc.triables():
+        tries = [entree["titre"] for entree in bloc.triables() if entree.get("par_bloc")]
+        _ligne("Tri par bloc", f"allume : {', '.join(tries)}" if tries
+               else "eteint : les tests repartent a chaque fois (lintorn bloc l'allume)")
     _ligne("Instructions IA", ", ".join(_montrer(doc) for doc in config.DOCS_IA)
            or "aucun fichier (CLAUDE.md, AGENTS.md...)")
     _ligne("Memoire IA", _memoire())
-    _ligne("Dernier lancement", _rapport(push=False))
+    _ligne("Dernier lancement", _rapport())
+    if config.rapport_du(False, doc=True).is_file():    # facultatif : absent, rien ne manque
+        _ligne("Derniere doc", _rapport(doc=True))
     _ligne("Dernier push", _rapport(push=True))
     audit = audit_complet.controle_audit_complet()
     _ligne("Audit complet", f"{MARQUEUR[audit.statut]} {audit.resume}")
@@ -98,6 +110,8 @@ def _controles(a_faire: list[str]) -> str:
              f" (dont {lents} lent(s)), {len(config.REGLES_MAISON)} regle(s) maison")
     if config.HORS_PORTEE:
         texte += f", {len(config.HORS_PORTEE)} hors de portee"
+    if config.CONTROLES_COUPES:
+        texte += f" ; {len(config.CONTROLES_COUPES)} coupe(s) par toi"
     if config.CONTROLES_DISPONIBLES:
         texte += f" ; {len(config.CONTROLES_DISPONIBLES)} disponible(s) pas actif(s)"
         a_faire.append("lintorn outils          pour activer ce qui s'applique ici")
@@ -112,16 +126,16 @@ def _memoire() -> str:
     return f"{_montrer(config.MEMOIRE_IA)} ({combien})"
 
 
-def _rapport(push: bool) -> str:
+def _rapport(push: bool = False, doc: bool = False) -> str:
     """La date du dernier rapport, et ce qu'il a trouvé. Un rapport VERSIONNÉ ne compte pas.
 
     Commité, il vient d'ailleurs : un dépôt piégé y mettrait un audit tout vert
     daté d'aujourd'hui, et `status` le croirait.
     """
-    rapport = config.rapport_du(push)
-    commande = "lintorn rapport-push" if push else "lintorn rapport"
+    rapport = config.rapport_du(push, doc=doc)
+    commande = "lintorn rapport" + ("-push" if push else "-doc" if doc else "")
     if not rapport.is_file() or rapport.is_symlink():
-        return "aucun push vu par Lintorn" if push else "jamais lance ici - lintorn"
+        return "aucun push vu par Lintorn" if push else f"jamais lance ici - lintorn{' doc' if doc else ''}"
     if config.suivi_par_git(rapport):
         return f"{rapport.name} est versionne : il ne vient pas de cette machine, ignore"
     try:

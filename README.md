@@ -18,26 +18,30 @@ si un contrôle bloquant est au rouge.
 
 Il n'est pas invasif : il ne lance rien sans ton accord.
 
-![Un git push bloqué, qu'on peut forcer en confirmant](https://gitlab.com/olotorn/lintorn/-/raw/main/docs/gifs/git-push-refuse.gif)
+![Un README qui cite un fichier disparu, et le push arrêté](https://gitlab.com/olotorn/lintorn/-/raw/main/docs/gifs/readme-qui-ment.gif)
 
 ### À quoi ressemble un rapport
 
 ```text
-=== Lintorn 0.7.0 - RAPPORT AUDIT ===
+=== Lintorn 0.8.0 - RAPPORT AUDIT ===
 [ OK ] Ruff (lint Python)                 rien a signaler
-[ OK ] Tests (pytest)                     643 test(s) passe(s), 2 ignore(s)
-[ -- ] Code mort (vulture, consultatif)   NON EXECUTE (mode --rapide) - relancer sans --rapide
-[ -- ] Failles connues (pip-audit)        NON EXECUTE (mode --rapide) - relancer sans --rapide
+[ OK ] Tests (pytest)                     807 test(s) passe(s), 2 ignore(s)
+[ OK ] Code mort (vulture, consultatif)   rien a signaler
+[ OK ] Failles connues (pip-audit)        aucune faille connue dans 52 paquet(s), 1 non audite(s)
 [ OK ] Configuration (Lintorn)            config.toml + regles.toml lu(s), 4 regle(s) maison chargee(s)
-[ OK ] Doc vs code                        35 chemin(s) cite(s), 4 fonction(s) citee(s), 0 introuvable(s)
-[ OK ] Memoire IA vs code                 55 chemin(s) cite(s), 23 fonction(s) citee(s), 0 introuvable(s)
-[ OK ] Fraicheur memoire (git)            8 fraiche(s), 0 suspecte(s), 12 sans code cite, index epargne (ses fiches sont datees)
-[ OK ] Regles maison                      4 regle(s) tenue(s) sur 64 fichier(s) lu(s)
-[ OK ] Regles enoncees vs controlees      16 enoncee(s), 3 controlee(s), 13 hors de portee - aucune sans reponse
+[ OK ] Doc vs code                        45 chemin(s) cite(s), 4 fonction(s) citee(s), 0 introuvable(s)
+[ OK ] Memoire IA vs code                 64 chemin(s) cite(s), 24 fonction(s) citee(s), 0 introuvable(s)
+[ ?? ] Fraicheur memoire (git)            4 fraiche(s), 5 suspecte(s), 16 sans code cite, index epargne (ses fiches sont datees)
+[ OK ] Taille des fichiers IA             2 fichier(s) mesure(s), le plus rempli : CLAUDE.md (13 169 / 40 000 signes, 33 %)
+[ OK ] Menage memoire IA                  dernier menage le 22/12/2026, 0 push depuis (rappel a 20)
+[ OK ] Regles maison                      4 regle(s) tenue(s) sur 69 fichier(s) lu(s)
+[ OK ] Regles enoncees vs controlees      19 enoncee(s), 2 controlee(s), 17 hors de portee - aucune sans reponse
 [ OK ] Hook pre-push (Lintorn)            branche et executable - Lintorn tournera avant chaque push
 [ OK ] Python du projet (venv)            venv du projet : .venv
-[ OK ] Audit complet (outils lents)       lance il y a 3 jour(s)
-[ OK ] Defauts dans les fichiers pousses  2 fichier(s) pousse(s), aucun defaut connu dedans
+[ OK ] Audit complet (outils lents)       lance il y a 0 jour(s)
+
+Le rapport de Lintorn : .lintorn/rapport.md  -  la meme chose en page web : .lintorn/rapport.html
+Lintorn n'a rien a signaler : tous les controles bloquants sont au vert.
 ```
 
 ### **Pour l'anecdote : le projet Lintorn est surveillé par Lintorn lui-même.**
@@ -92,7 +96,7 @@ Lintorn n'est pas qu'un linter, il est bien plus que ça : il **surveille la mé
 
 Les LLM écrivent leur mémoire sur ta machine et lui font confiance à 100 %.
 
-Le problème : cette mémoire pourrit avec le temps, et personne ne le voit… sauf Lintorn.
+Le problème : cette mémoire pourrit avec le temps, et on ne s'en rend pas compte. Lintorn, lui, te le dit.
 
 Il compare :
 - les fichiers d’instructions de ton agent (CLAUDE.md, AGENTS.md, GEMINI.md, etc.)
@@ -111,21 +115,23 @@ Avec ton accord, il installe aussi les outils d'audit utiles à ton projet (`lin
 
 `lintorn hook` est un hook à installer : il lance un scan rapide à chaque `git push`, et bloque le push si un contrôle **bloquant** est au rouge.
 
-Il écrit deux rapports, chacun en Markdown et en HTML (le même contenu, mais le HTML est plus agréable à lire) :
-- `rapport.md` et `rapport.html` : ceux de tes commandes (`lintorn`, `lintorn rapide`...).
+Il écrit trois rapports, chacun en Markdown et en HTML (le même contenu, mais le HTML est plus agréable à lire) :
+- `rapport.md` et `rapport.html` : ceux de `lintorn` et `lintorn rapide`.
+- `rapport-doc.md` et `rapport-doc.html` : ceux de `lintorn doc`, qui ne regarde que la documentation. Ils n'écrasent pas le rapport complet.
 - `rapport-push.md` et `rapport-push.html` : ceux du hook, écrits à chaque `git push`. Une commande lancée juste après ne les écrase pas, et tu peux toujours relire pourquoi ton push a été bloqué.
 
 ```bash
 lintorn rapport          # Ouvre le rapport directement dans ton navigateur
 lintorn rapport-push     # Ouvre celui de ton dernier push
+lintorn rapport-doc      # Ouvre celui de la doc vs code
 ```
-Je ne connais aucun outil similaire à Lintorn. Je l'ai créé pour mes besoins dans un premier temps, maintenant je le partage pour que tout le monde puisse vibe coder sans accroc.
+D'autres outils vérifient les fichiers de règles ou la mémoire des IA, comme `ctxlint` ou `agents-lint`. **Lintorn**, lui, réunit dans un seul rapport la mémoire de ton IA, ta doc, tes règles maison et tes outils (ruff, pytest…), et vérifie tout ça au git push. Je l'ai créé pour mes besoins dans un premier temps, maintenant je le partage pour que tout le monde puisse vibe coder sans accroc.
 
 L'ère du vibe coding est bien là, cet outil sera, je l'espère, une source de tranquillité pour les nouveaux projets.
 
 **Il est pensé pour travailler avec une IA : c'est avec un LLM que Lintorn est le plus simple à utiliser.**
 
->**ATTENTION : Lintorn n'est pas encore stable à 100 % : il est jeune et n'a pas pu être testé sur tous les projets.**
+>**ATTENTION : Lintorn est jeune et n'a pas pu être testé sur tous les projets et dans toutes les conditions, je compte sur les retours.**
 >
 >Un **bug** trouvé ? Signale-le-moi sur [GitLab](https://gitlab.com/olotorn/lintorn/-/issues).
 
@@ -144,19 +150,20 @@ Lintorn a été testé en conditions réelles sur :
 
 - **Python / Django**
 - **TypeScript / React / Vite**
+- **Rust** (sur un petit projet)
 
 Des tests ont été faits sur d'autres langages, mais pas en conditions réelles :
 
-- Rust, Go, Ruby, Elixir, Java, JavaScript, PHP, C# / .NET
+- Go, Ruby, Elixir, Java, JavaScript, PHP, C# / .NET
 
 À toi de jouer ! Tous les retours sont bons à prendre, sur [GitLab](https://gitlab.com/olotorn/lintorn/-/issues).
 
 ## Conseils d'utilisation
-Les bons conseils que j'ai à te donner.
+Les bons conseils que j'ai à donner :
 
-- **Utilise une IA** (vibe coding). C'est avec un LLM que Lintorn révèle tout son potentiel :
+- **Utilise une IA**. C'est avec un LLM que Lintorn révèle tout son potentiel :
   il saura mettre en place toutes les règles et améliorer ce que `lintorn regles` a préparé.
-- `lintorn regles` prépare un brouillon de chaque règle déjà écrite dans les instructions de ton agent, mais cette commande est encore au stade expérimental et peut avoir des défauts. Je l'ai créée uniquement pour les nouveaux utilisateurs, pour te faciliter la tâche et donner des exemples.
+- `lintorn regles` prépare un brouillon de chaque règle déjà écrite dans les instructions de ton agent, mais cette commande est encore au stade expérimental et peut avoir des défauts. Je l'ai créée uniquement pour les nouveaux utilisateurs, pour faciliter la tâche et donner des exemples.
 Le LLM saura mieux faire toutes ces règles que nous et en trouvera sûrement plus.
 - **Un LLM est une machine**, alors on lui donne des tâches inhumaines.
   Écrire les règles à la main est long. Un LLM te le fera en quelques minutes.
@@ -180,20 +187,26 @@ Lintorn te le signale, mais pipx évite le problème : il l'installe une seule f
 2) `lintorn init`
 ▶ [Voir l'animation](#1-installer)
 
-Lintorn scanne ton projet, détecte les langages utilisés et écrit sa configuration. `lintorn outils` installe ensuite les bons outils pour ces langages.
+Lintorn scanne ton projet, détecte les langages utilisés et écrit sa configuration.
+
+`lintorn outils` installe ensuite les bons outils pour ces langages.
+
 Et voilà : Lintorn est installé à la racine de ton projet, dans `.lintorn/`.
+
 Maintenant, il faut l'activer ! [Comment s'en servir ?](#comment-sen-servir-)
 
 ## Comment s'en servir ?
 `lintorn init` a créé un dossier `.lintorn/` (▶ [voir l'animation](#2-le-dossier-lintorn)).
 
 1) `config.toml` : la configuration. Les contrôles qui lancent ton code, ouvrent ta base de données ou sortent sur internet sont sur `false` : à toi de les activer ou non (▶ [voir l'exemple](#3-activer-un-contrôle)).
-2) Active les contrôles que tu veux en remplaçant `false` par **`true`**. Tu peux aussi ajouter tes propres outils (voir [Ajouter ses outils](#ajouter-ses-outils)).
+2) Active les contrôles que tu veux en remplaçant `false` par **`true`**. Tu peux aussi ajouter tes propres outils : voir [Ajouter ses outils](#ajouter-ses-outils).
 3) `regles.toml` : c'est là que tu mets tes règles maison (aide-toi d'un LLM pour gagner du temps). C'est le cœur de Lintorn : c'est ce fichier qui t'empêche de reculer dans ton projet. Va voir [Les règles](#les-règles-le-cœur-de-lintorn) pour plus de détails.
 4) Le hook : active-le avec `lintorn hook`. À chaque `git push`, il lancera `lintorn rapide`. Ton projet a déjà des hooks ? Lintorn ne les écrase pas, il te dit comment les faire cohabiter (voir [Le hook, sans risque](#le-hook-sans-risque)).
 5) L'accord : lance `lintorn` une fois dans un terminal et réponds `o` à sa question (ou tape `lintorn confiance`). Sans cet accord, le hook ne lance aucun outil, et il te le dit : « Push autorisé SANS vérification complète ».
 
 `lintorn rapide` : lance un scan sans les outils lents (vulture, pip-audit, npm audit, OSV-Scanner), mais lance pytest s'il est activé, qui peut être lent suivant le nombre de tests. C'est lui que le hook lance à chaque `git push`.
+
+Les tests sont trop longs ? Le **tri par bloc** évite de les relancer pour rien : tant que rien n'a changé dans leur dossier, `lintorn rapide` te redit leur dernier vert, et te dit qu'il ne les a pas relancés. Le `git push`, lui, relance toujours tout. `lintorn bloc` l'allume, `lintorn bloc --rm` l'éteint : voir [le guide](https://gitlab.com/olotorn/lintorn/-/blob/main/GUIDE.md#ne-pas-relancer-des-tests-pour-rien).
 
 `lintorn` : lance tous les outils. Ça peut prendre un peu de temps, mais il est recommandé de le lancer de temps en temps. Le rapport de `lintorn rapide` t'indique depuis combien de temps le scan complet n'a pas été fait.
 
@@ -266,6 +279,7 @@ OU EN EST-ON (rien n'est lance ni modifie)
     lintorn status               le hook, l'accord, la config, ce qui est
                                  controle, les derniers rapports
     lintorn rapport              ouvre le dernier rapport dans le navigateur
+    lintorn rapport-doc          ouvre celui du dernier lintorn doc
     lintorn rapport-push         ouvre celui du dernier push
 
 MISE EN PLACE
@@ -287,10 +301,20 @@ MISE EN PLACE
     lintorn outils               regarde ce que contient le projet, installe
                                  les outils qui s'y appliquent et propose
                                  d'activer ses audits, un par un
+    lintorn bloc                 allume le tri par bloc : lintorn rapide ne
+                                 relance plus des tests dont rien n'a change
+                                 (le push, lui, relance toujours tout)
+    lintorn bloc --rm            l'eteint
+
+MEMOIRE IA
+    lintorn menage               note que ton assistant vient de relire et
+                                 nettoyer sa memoire : le rappel du menage
+                                 repart de zero (Lintorn ne sait pas le faire)
 
 SECURITE
     Les failles connues (pip-audit, npm audit, osv-scanner) sont cherchees
     par l'audit complet, une fois activees avec `lintorn outils`.
+
     lintorn pip-audit            repare : les paquets Python que pip-audit
                                  signale, a mettre a jour (simulation)
     lintorn pip-audit --appliquer        les met a jour et repingle vraiment
@@ -363,7 +387,10 @@ Tape `lintorn` pour la première fois : il te demande ton accord avant de lancer
 ![rapport.html](https://gitlab.com/olotorn/lintorn/-/raw/main/docs/png/rapport-html.png)
 
 #### 9.3 `.lintorn/rapport-push.md` et `.lintorn/rapport-push.html` : ton dernier push
-Les mêmes rapports, écrits seulement par le hook. Ils restent là jusqu'au push suivant, quoi que tu lances entre-temps. L'en-tête de chaque rapport dit d'où il vient : « pendant un push » ou « hors push ».
+Les mêmes rapports, écrits seulement par le hook. Ils restent là jusqu'au push suivant, quoi que tu lances entre-temps. L'en-tête de chaque rapport dit d'où il vient : « pendant un push », « hors push » ou « la documentation seulement ».
+
+#### 9.4 `.lintorn/rapport-doc.md` et `.lintorn/rapport-doc.html` : la documentation seulement
+Écrits par `lintorn doc`. Le rapport complet reste à côté, intact.
 
 ---
 

@@ -32,6 +32,7 @@ from .commandes_du_projet import (
 )
 from .docs import (
     _FICHIERS_IA_DEFAUT as _FICHIERS_IA_DEFAUT,
+    _IA_NON_SUPPORTEES as _IA_NON_SUPPORTEES,
     DOSSIERS_DE_FIXTURES as DOSSIERS_DE_FIXTURES,
     DOSSIERS_FIXTURES as DOSSIERS_FIXTURES,
     EXTENSIONS as EXTENSIONS,
@@ -41,8 +42,10 @@ from .docs import (
     _documents_du_depot as _documents_du_depot,
     _dossier_memoire as _dossier_memoire,
     _est_un_fichier_ia as _est_un_fichier_ia,
+    _ia_non_supportees as _ia_non_supportees,
     _instructions_ia as _instructions_ia,
     _nom_lisible as _nom_lisible,
+    correspond_au_motif as correspond_au_motif,
 )
 from .ecosystemes import (
     SUFFIXES_OSV as SUFFIXES_OSV,
@@ -80,21 +83,32 @@ from .projet import (
     suivi_par_git as suivi_par_git,
 )
 from .python import (
+    _RX_VERSION_DU_NOM as _RX_VERSION_DU_NOM,
+    VenvCasse as VenvCasse,
+    _a_des_paquets as _a_des_paquets,
+    _base_disparue as _base_disparue,
     _dans_le_projet as _dans_le_projet,
+    _emplacements_du_venv as _emplacements_du_venv,
     _interpreteur as _interpreteur,
     _python_du_projet as _python_du_projet,
+    _pyvenv_cfg as _pyvenv_cfg,
+    _venv_casse as _venv_casse,
+    _venv_casse_du_projet as _venv_casse_du_projet,
     _venv_declare as _venv_declare,
 )
 from .reglages import (
     _CONTROLES_DEFAUT as _CONTROLES_DEFAUT,
     _TYPES_CONFIG as _TYPES_CONFIG,
     OBJET_DES_CLES as OBJET_DES_CLES,
+    REGLAGES_DE_CONTROLE as REGLAGES_DE_CONTROLE,
+    ROLES_DES_CONTROLES as ROLES_DES_CONTROLES,
     _accorde as _accorde,
     _charger_toml as _charger_toml,
     _cles_inconnues as _cles_inconnues,
     _cles_sans_effet as _cles_sans_effet,
     _config_projet as _config_projet,
     _lire_env as _lire_env,
+    _notes_des_refus as _notes_des_refus,
     _retenu as _retenu,
     _valider_config as _valider_config,
 )
@@ -193,11 +207,14 @@ RAPPORT = DOSSIER_LINTORN / "rapport.md"
 RAPPORT_HTML = RAPPORT.with_suffix(".html")
 
 
-def rapport_du(hook: bool) -> Path:
+def rapport_du(hook: bool, doc: bool = False) -> Path:
     """Le rapport à écrire. Celui d'un push vit à part : un `lintorn` lancé
-    juste après l'écrasait, et la raison d'un refus était perdue. À côté de
-    `RAPPORT`, par construction, comme la page web."""
-    return RAPPORT.with_name("rapport-push.md") if hook else RAPPORT
+    juste après l'écrasait, et la raison d'un refus était perdue. Celui de
+    `lintorn doc` aussi : un seul contrôle y remplaçait tout un audit. À côté
+    de `RAPPORT`, par construction, comme la page web."""
+    if hook:
+        return RAPPORT.with_name("rapport-push.md")
+    return RAPPORT.with_name("rapport-doc.md") if doc else RAPPORT
 
 
 NPM = "npm.cmd" if sys.platform == "win32" else "npm"
@@ -302,6 +319,10 @@ PROJET = _valider_config(_config_projet())
 
 PYTHON, VENV_PROJET, VENV_SOUCI = _python_du_projet()
 
+# Un venv dont le Python a changé ou disparu : là, mais inutilisable. Seul, il
+# laisse VENV_PROJET à None ; à côté d'un venv sain, il est juste signalé.
+VENV_CASSE = _venv_casse_du_projet()
+
 # Les modules que `lintorn outils` sait installer. Un autre module
 # manquant appelle un autre conseil : renvoyer vers une commande qui ne le
 # connaît pas, c'est pire qu'aucun conseil. Un test garde cette liste d'accord
@@ -329,6 +350,8 @@ OUTILS_INSTALLABLES = ("ruff", "pytest", "vulture", "pip_audit")
 #               Défaut : (1,)
 #   produit     (optionnel) les fichiers que l'outil écrit pour dire son bilan :
 #               effacés avant chaque lancement, pour ne jamais lire ceux d'hier.
+#   par_bloc    (optionnel) True = `lintorn rapide` redit son dernier vert tant que
+#               rien n'a changé dans `cwd`. Le push et l'audit complet relancent.
 #
 # ── Liste blanche de vulture ─────────────────────────────────────────────────
 # Noms que vulture déclare « inutilisés » alors qu'ils sont IMPOSÉS par une API :
@@ -367,8 +390,8 @@ JOURS_AUDIT_COMPLET = 30
 
 def sorties_de_lintorn() -> set[Path]:
     """Ce que Lintorn écrit : ni lu comme un fichier du projet, ni absent d'une doc qui le cite."""
-    push = rapport_du(True)
-    return {RAPPORT, RAPPORT_HTML, push, push.with_suffix(".html"), ETAT}
+    rapports = {RAPPORT, rapport_du(True), rapport_du(False, doc=True)}
+    return rapports | {rapport.with_suffix(".html") for rapport in rapports} | {RAPPORT_HTML, ETAT}
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -399,7 +422,8 @@ if PY_RACINE:
     # le contrôle resterait « INDISPONIBLE » à vie — un voyant mort qu'on
     # apprend à ignorer. Et sans venv DU PROJET, on comparerait requirements.txt
     # aux paquets de Lintorn : « Python du projet » dit déjà pourquoi.
-    if REQUIREMENTS is not None and VENV_PROJET is not None:
+    # Un venv CASSÉ garde sa ligne : elle dit pourquoi rien n'est comparé.
+    if REQUIREMENTS is not None and (VENV_PROJET is not None or VENV_CASSE is not None):
         COMMANDES.append(requirements.commande())
     COMMANDES += [pytest.commande(), vulture.commande(), pip_audit.commande()]
 
@@ -480,8 +504,14 @@ _actifs = PROJET.get("controles", {})
 # alors « ce projet n'a pas de front » de « tu n'as jamais accorde npm audit ».
 # On garde donc la liste de ce qui s'applique a ce projet et qui attend un
 # accord — le contrôle `Configuration (Lintorn)` la nomme.
-CONTROLES_DISPONIBLES = [(commande["cle"], commande["titre"])
-                         for commande in COMMANDES if not _accorde(commande)]
+#
+# Ceux que l'utilisateur a coupés EXPRÈS sont à part : les lui reproposer à
+# chaque fois, c'est attendre le « o » de trop. Ils restent nommés, avec sa note.
+_refus = _notes_des_refus()
+CONTROLES_COUPES = [(commande["cle"], commande["titre"], _refus[commande["cle"]])
+                    for commande in COMMANDES if commande["cle"] in _refus]
+CONTROLES_DISPONIBLES = [(commande["cle"], commande["titre"]) for commande in COMMANDES
+                         if not _accorde(commande) and commande["cle"] not in _refus]
 COMMANDES = [commande for commande in COMMANDES if _accorde(commande)]
 
 
@@ -561,6 +591,8 @@ _CHEMINS_IA = [nom.lower().strip("/") for nom in FICHIERS_IA if "/" in nom]
 
 
 DOCS_IA = _instructions_ia()
+# Ceux d'assistants que Lintorn ne sait pas encore lire : nommés, jamais tus.
+IA_NON_SUPPORTEES = _ia_non_supportees()
 
 
 MEMOIRE_IA, MEMOIRE_IA_ORIGINE = _dossier_memoire()

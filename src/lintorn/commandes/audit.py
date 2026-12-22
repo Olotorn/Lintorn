@@ -106,13 +106,18 @@ def lancer(args: list[str], apres_separateur: list[str]) -> int:
         hook_git.noter_verdict(0)
         return 0
 
+    doc = "--doc" in args
     with attente.Attente() as ligne:
-        if "--doc" in args:
+        if doc:
             ligne.etape("doc vs code")
             resultats = [doc_vs_code.controle_doc()]
         else:
             complet = "--rapide" not in args
-            resultats = noyau.executer(rapide=not complet, etape=ligne.etape)
+            # Le tri par bloc est réservé au `lintorn rapide` tapé à la main. Un
+            # push relance tout, et une liste de fichiers vient d'un hook, même
+            # posé avant que LINTORN_HOOK n'existe.
+            par_bloc = not (complet or hook or "--fichiers" in args or "--fichiers-stdin" in args)
+            resultats = noyau.executer(rapide=not complet, etape=ligne.etape, par_bloc=par_bloc)
             if complet and _audit_complet_fait(resultats):
                 # Les outils lents ont tourné : on note la date pour que le contrôle
                 # « Audit complet » cesse de réclamer. Écrit APRÈS coup — un audit
@@ -140,9 +145,9 @@ def lancer(args: list[str], apres_separateur: list[str]) -> int:
                 os.environ.get("LINTORN_LISTE"), os.environ.get("LINTORN_DISTANT"))
 
         ligne.etape("ecriture du rapport")
-        rapport_ecrit = markdown.ecrire_rapport(resultats, hook=hook)
+        rapport_ecrit = markdown.ecrire_rapport(resultats, hook=hook, doc=doc)
 
-    code = console.afficher(resultats, rapport_ecrit, manque_config, hook=hook)
+    code = console.afficher(resultats, rapport_ecrit, manque_config, hook=hook, doc=doc)
     if hook:
         hook_git.noter_verdict(code)
     return code

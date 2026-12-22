@@ -54,6 +54,7 @@ def traduire(resultat: base.Resultat) -> base.Resultat:
 
     lignes = ["| Paquet | Faille | Corrige en |", "|---|---|---|"]
     touches = 0
+    corrigeables = 0
     audites = 0
     sautes: list[str] = []
     for paquet in paquets:
@@ -67,6 +68,7 @@ def traduire(resultat: base.Resultat) -> base.Resultat:
         if not failles:
             continue
         touches += 1
+        corrigeables += any(commun.liste(faille.get("fix_versions")) for faille in failles)
         nom = commun.cellule(paquet.get("name", "?"), 80)
         version = commun.cellule(paquet.get("version", "?"), 40)
         vues = set()
@@ -109,8 +111,10 @@ def traduire(resultat: base.Resultat) -> base.Resultat:
     if non_audites:
         lignes += ["", *non_audites]
     lignes += ["", "Corriger : `lintorn pip-audit` liste les montees, "
-               "`lintorn pip-audit --appliquer` les installe et repingle `requirements.txt`."]
+               "`lintorn pip-audit --appliquer` les installe et repingle `requirements.txt`."
+               if corrigeables else commun.RIEN_A_INSTALLER]
     resultat.detail = "\n".join(lignes)
-    resultat.resume = f"{touches} paquet(s) vulnerable(s)"
+    resultat.resume = (f"{touches} paquet(s) vulnerable(s)"
+                       + ("" if corrigeables else commun.AUCUN_CORRECTIF))
     resultat.detail_markdown = True
     return resultat

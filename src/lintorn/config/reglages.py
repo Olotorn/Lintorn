@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import difflib
+import re
 import tomllib
 from pathlib import Path
 
@@ -155,6 +156,60 @@ def _accorde(commande: dict) -> bool:
     return config._actifs.get(commande["cle"], not commande.get("opt_in", False))
 
 
+# Ce que chaque contrôle opt-in implique, tel que `lintorn init` l'écrit à côté
+# de son `= false`. ⚠️ Changer un de ces textes, c'est faire passer les configs
+# déjà écrites pour des refus : l'ancien doit alors rester reconnu.
+ROLES_DES_CONTROLES = {
+    "tests": "pytest — EXECUTE le code du projet",
+    "tests_par_bloc": "en rapide, pytest attend que son dossier change",
+    "django_check": "manage.py check — IMPORTE settings.py et les apps",
+    "migrations": "makemigrations --check — meme import",
+    "donnees_metier": "manage.py verifier_donnees — ouvre la BASE",
+    "deploy": "check --deploy — bruyant tant qu'on est en dev",
+    "code_mort": "vulture — consultatif, beaucoup de faux positifs",
+    "failles": "pip-audit — sort sur le RESEAU",
+    "failles_npm": "npm audit — sort sur le RESEAU",
+    "failles_osv": "osv-scanner, les autres langages — sort sur le RESEAU",
+}
+
+
+def _notes_des_refus() -> dict[str, str]:
+    """{contrôle : la note de l'utilisateur} pour ce qu'il a coupé EXPRÈS.
+
+    `lintorn init` écrit lui-même `deploy = false` : la valeur seule ne dit donc
+    pas si quelqu'un a choisi. Le commentaire, si : le sien est connu mot pour
+    mot, tout autre (ou aucun) vient d'une main. Dans le doute, une forme que ce
+    lecteur ne suit pas (table en ligne, clé pointée) n'est pas un refus : la
+    question sera posée, ce qui ne coûte qu'un « non ».
+    """
+    if "pyproject.toml" in config.FICHIERS_CONFIG_LUS:
+        fichier, table = config.RACINE / "pyproject.toml", "tool.lintorn.controles"
+    else:
+        fichier, table = config.DOSSIER_LINTORN / "config.toml", "controles"
+    coupes = {cle for cle, accord in config._actifs.items() if accord is False}
+    if not coupes or not fichier.is_file():
+        return {}
+    try:
+        lignes = fichier.read_text(encoding="utf-8").split("\n")
+    except (OSError, ValueError):
+        return {}
+
+    notes: dict[str, str] = {}
+    dedans = False
+    for ligne in lignes:
+        if ligne.lstrip().startswith("["):
+            entete = re.match(r"\s*\[\s*([^\[\]]+?)\s*\]\s*(?:#.*)?$", ligne)
+            dedans = entete is not None and entete.group(1) == table
+            continue
+        trouve = re.match(r"\s*(\w+)\s*=\s*false\s*(?:#(.*))?$", ligne) if dedans else None
+        if not trouve or trouve.group(1) not in coupes:
+            continue
+        cle, note = trouve.group(1), " ".join((trouve.group(2) or "").split())
+        if note != config.ROLES_DES_CONTROLES.get(cle):
+            notes[cle] = note
+    return notes
+
+
 def _cles_inconnues(brute: dict, connues: set[str], ou: str) -> list[str]:
     """Les cles mal tapees d'une table, avec la plus proche en conseil.
 
@@ -183,6 +238,8 @@ _CONTROLES_DEFAUT = {
     "doc_vs_code": True,        # les chemins cités dans la doc du dépôt existent-ils ?
     "memoire_ia": True,         # idem pour la mémoire de l'IA (consultatif)
     "fraicheur_memoire": True,  # le code cité par la mémoire a-t-il bougé depuis ? (git)
+    "taille_ia": True,          # l'assistant lit-il encore tout son fichier d'instructions ?
+    "menage_memoire": True,     # la mémoire a-t-elle été relue en entier depuis 20 push ?
     "regles_maison": True,      # les règles maison sont-elles tenues ?
     "regles_declarees": True,   # les règles ÉCRITES dans la doc ont-elles un contrôle ?
     "hook_git": True,           # le hook pre-push est-il réellement branché ?
@@ -213,17 +270,26 @@ OBJET_DES_CLES = {
     "failles_osv": "de fichier que lise OSV-Scanner (Cargo.lock, go.mod, uv.lock, .csproj...)",
 }
 
+# Les clés de [controles] qui ne lancent rien : elles RÈGLENT un contrôle, qui
+# doit tourner. {réglage: la clé du contrôle qu'il règle}
+REGLAGES_DE_CONTROLE = {"tests_par_bloc": "tests"}
+
 
 def _cles_sans_effet(surcharges, en_service: set[str]) -> list[str]:
     """Les clés de [controles] qui ne pilotent rien, dites en clair."""
     if not isinstance(surcharges, dict):
         return []
     soucis = []
-    connues = [*config.OBJET_DES_CLES, *config._CONTROLES_DEFAUT]
+    connues = [*config.OBJET_DES_CLES, *config._CONTROLES_DEFAUT, *config.REGLAGES_DE_CONTROLE]
     for cle, valeur in surcharges.items():
         if cle in config._CONTROLES_DEFAUT:
             continue
-        if cle not in config.OBJET_DES_CLES:
+        if cle in config.REGLAGES_DE_CONTROLE:
+            regle = config.REGLAGES_DE_CONTROLE[cle]
+            if valeur is True and regle not in en_service:
+                soucis.append(f"[controles] {cle} = true, mais '{regle}' ne tourne pas ici : "
+                              f"sans effet tant que {regle} = true manque")
+        elif cle not in config.OBJET_DES_CLES:
             proche = difflib.get_close_matches(cle, connues, n=1)
             conseil = f" - voulais-tu dire {proche[0]} ?" if proche else ""
             soucis.append(f"[controles] {cle} : cle inconnue, elle ne pilote rien{conseil}")

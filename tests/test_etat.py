@@ -29,7 +29,7 @@ def projet(tmp_path, monkeypatch):
             "DOSSIER_LINTORN": lintorn, "HOOKS": lintorn / "hooks",
             "HOOKS_POUR_GIT": config.HOOKS_ATTENDU, "ETAT": lintorn / "etat.json",
             "RAPPORT": lintorn / "rapport.md", "FICHIER_REGLES": lintorn / "regles.toml",
-            "COMMANDES": [], "CONTROLES_DISPONIBLES": [], "REGLES_MAISON": [],
+            "COMMANDES": [], "CONTROLES_DISPONIBLES": [], "CONTROLES_COUPES": [], "REGLES_MAISON": [],
             "HORS_PORTEE": [], "SOUCIS_CONFIG": [], "DOCS_IA": [], "PARCOURS_COUPE": False,
             "MEMOIRE_IA": None, "MEMOIRE_IA_ORIGINE": "aucun dossier memoire"}.items():
         monkeypatch.setattr(config, nom, valeur)
@@ -92,6 +92,7 @@ def test_un_rapport_versionne_ne_vient_pas_de_cette_machine(projet, monkeypatch,
 
 @POSIX
 @pytest.mark.parametrize("commande, fichier", [("rapport", "rapport"),
+                                               ("rapport-doc", "rapport-doc"),
                                                ("rapport-push", "rapport-push")])
 def test_lintorn_rapport_ouvre_la_page_du_dernier_rapport(projet, monkeypatch, capsys,
                                                           commande, fichier):
@@ -106,6 +107,27 @@ def test_lintorn_rapport_ouvre_la_page_du_dernier_rapport(projet, monkeypatch, c
     assert code == 0
     assert ouverts == [(projet / ".lintorn" / f"{fichier}.html").resolve().as_uri()]
     assert f".lintorn/{fichier}.html" in sortie
+
+
+@POSIX
+def test_le_rapport_de_la_doc_se_distingue_du_rapport_complet(projet, monkeypatch, capsys):
+    """Sans lui, `rapport-doc` ouvrirait ou proposerait l'audit complet : pas la même chose."""
+    monkeypatch.setattr("webbrowser.open", lambda adresse: True)
+    (projet / ".lintorn").mkdir()
+    (projet / ".lintorn" / "rapport.md").write_text(_ENTETE, encoding="utf-8")
+
+    code, absent = _taper(monkeypatch, capsys, "rapport-doc")
+    _, sans = _taper(monkeypatch, capsys, "status")
+    (projet / ".lintorn" / "rapport-doc.md").write_text(_ENTETE, encoding="utf-8")
+    _, avec = _taper(monkeypatch, capsys, "status")
+    subprocess.run(["git", "add", "-f", ".lintorn/rapport-doc.md"], cwd=projet, check=True)
+    code_versionne, versionne = _taper(monkeypatch, capsys, "rapport-doc")
+
+    assert code == 1 and "lance `lintorn doc`" in absent
+    assert "Derniere doc" not in sans, "jamais lance : rien ne manque"
+    ligne = next(ligne for ligne in avec.splitlines() if ligne.startswith("Derniere doc"))
+    assert ligne.endswith("- lintorn rapport-doc")
+    assert code_versionne == 1 and "Relance `lintorn doc` pour le tien" in versionne
 
 
 @POSIX

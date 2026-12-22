@@ -15,6 +15,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 import lintorn
 import lintorn.controles
 from lintorn import config
@@ -243,3 +245,130 @@ def test_une_regle_de_dossier_n_excuse_pas_un_fichier_disparu(tmp_path):
     assert "`scripts/renomme.py`" in verdict["detail"]
     assert "`renomme.py`" in verdict["detail"]
     assert "non verifie" not in verdict["resume"]
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Le marqueur prospectif : posé, ou seulement nommé
+# ─────────────────────────────────────────────────────────────────────────────
+@pytest.mark.parametrize("phrase", [
+    "Le marqueur `<!-- lintorn:prospectif -->` excuse un document.",
+    "Le marqueur lintorn:prospectif excuse un document.",
+    "```markdown\n<!-- lintorn:prospectif -->\n```",
+])
+def test_nommer_le_marqueur_ne_le_pose_pas(tmp_path, phrase):
+    """Une note qui EXPLIQUE le marqueur excusait ses propres chemins morts."""
+    verdict = _doc_vs_code(tmp_path, {"README.md": f"{phrase}\n\nVoir `src/disparu.py`.\n"})
+
+    assert verdict["statut"] == "ALERTE", verdict
+    assert verdict["bloquant"] is True
+
+
+@pytest.mark.parametrize(("nom", "marque"), [
+    ("README.md", "# Plan\n\n<!-- lintorn:prospectif -->"),
+    ("README.md", "# Plan <!-- lintorn:prospectif : module a ecrire -->"),
+    ("README.md", "\ufeff<!-- lintorn:prospectif -->"),
+    ("README.rst", ".. lintorn:prospectif"),
+    ("docs/plan.mdx", "{/* lintorn:prospectif */}"),
+], ids=["ligne", "bout de titre", "BOM de Windows", "rst", "mdx"])
+def test_le_marqueur_pose_en_commentaire_excuse_le_document(tmp_path, nom, marque):
+    cite = "``src/futur.py``" if nom.endswith(".rst") else "`src/futur.py`"
+    verdict = _doc_vs_code(tmp_path, {nom: f"{marque}\n\nVoir {cite}.\n"})
+
+    assert verdict["statut"] == "VERIF", verdict
+    assert "src/futur.py" in verdict["detail"]
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Une adresse ou une branche n'est pas un fichier
+# ─────────────────────────────────────────────────────────────────────────────
+_ADRESSES = ("L'image `docker.io/library/python:3.15`, le code sur "
+             "`github.com/compte/projet/blob/main/app.py`, et `localhost:8000/admin`.\n")
+
+
+def test_une_adresse_sans_https_est_comptee_a_part_et_nommee(tmp_path):
+    """`python:3.15` finit comme une extension : la doc passait pour menteuse, push bloqué."""
+    verdict = _doc_vs_code(tmp_path, {
+        "src/app.py": "", "README.md": f"Voir `src/app.py`.\n\n{_ADRESSES}"})
+
+    assert verdict["statut"] == "OK", verdict
+    assert "1 chemin(s) cite(s)" in verdict["resume"]
+    assert "3 adresse(s)" in verdict["resume"]
+    assert "docker.io/library/python:3.15" in verdict["detail"]
+
+
+def test_des_adresses_n_excusent_pas_un_chemin_mort(tmp_path):
+    """Comptées absentes, elles faisaient de la doc un document « d'un autre genre »."""
+    verdict = _doc_vs_code(tmp_path, {"README.md": f"Voir `src/disparu.py`.\n\n{_ADRESSES}"})
+
+    assert verdict["statut"] == "ALERTE", verdict
+    assert verdict["bloquant"] is True
+
+
+@pytest.mark.parametrize(("present", "mort"), [
+    ("site.com/index.html", "site.com/disparu.html"),
+    ("src/app.py", "Acme.Net/Disparu.cs"),
+])
+def test_un_dossier_au_nom_d_adresse_reste_controle(tmp_path, present, mort):
+    verdict = _doc_vs_code(tmp_path, {present: "", "README.md": f"Voir `{mort}`.\n"})
+
+    assert verdict["statut"] == "ALERTE", verdict
+    assert mort in verdict["detail"]
+
+
+_SUR_LE_SERVEUR = "Sur le serveur : `~/admin/logs/http`, `~/admin/logs/uwsgi`, `~/admin/backup.sh`.\n"
+
+
+def test_un_chemin_hors_du_depot_est_compte_a_part_et_nomme(tmp_path):
+    verdict = _doc_vs_code(tmp_path, {
+        "src/app.py": "", "README.md": f"Voir `src/app.py`.\n\n{_SUR_LE_SERVEUR}"})
+
+    assert verdict["statut"] == "OK", verdict
+    assert "1 chemin(s) cite(s)" in verdict["resume"]
+    assert "3 hors du depot" in verdict["resume"]
+    assert "~/admin/logs/http" in verdict["detail"]
+
+
+def test_des_chemins_du_serveur_n_excusent_pas_un_chemin_mort(tmp_path):
+    """Comptés absents, ils faisaient de la doc un document « d'un autre genre »."""
+    verdict = _doc_vs_code(tmp_path, {
+        "src/app.py": "",
+        "LOGS.md": f"Voir `src/disparu.py` et `src/app.py`.\n\n{_SUR_LE_SERVEUR}"})
+
+    assert verdict["statut"] == "ALERTE", verdict
+    assert verdict["bloquant"] is True
+    assert "autre genre" not in verdict["resume"]
+
+
+@pytest.mark.parametrize("adresse", [
+    "git@exemple.invalid:Compte/site.git", "https://exemple.invalid/Compte/site",
+    "https://exemple.invalid/Compte/site.git", "ssh://git@exemple.invalid:2222/Compte/site.git"])
+def test_le_depot_distant_du_projet_est_reconnu(tmp_path, adresse):
+    """`Compte/site` est le dépôt lui-même : git le sait. Celui d'un autre reste à vérifier."""
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "remote", "add", "miroir", adresse], cwd=tmp_path, check=True)
+
+    verdict = _doc_vs_code(tmp_path, {"README.md": "Le code est sur `Compte/site`.\n"}, gitignore="")
+    assert verdict["statut"] == "OK", verdict
+
+    verdict = _doc_vs_code(tmp_path, {"README.md": "Le code est sur `Compte/autre`.\n"}, gitignore="")
+    assert verdict["statut"] == "VERIF", verdict
+
+
+def test_une_branche_distante_citee_est_demandee_a_git(tmp_path):
+    """`origin/main` existe ou pas : git le sait, une vraie branche disparue reste signalée."""
+    def git(*arguments):
+        return subprocess.run(["git", "-c", "user.name=x", "-c", "user.email=x@exemple.invalid",
+                               "-c", "commit.gpgsign=false", *arguments], cwd=tmp_path,
+                              capture_output=True, text=True, check=True).stdout.strip()
+    git("init", "-q")
+    git("commit", "-q", "--allow-empty", "-m", "x")
+    git("remote", "add", "origin", "https://exemple.invalid/x.git")
+    git("update-ref", "refs/remotes/origin/main", git("rev-parse", "HEAD"))
+
+    verdict = _doc_vs_code(tmp_path, {"README.md": "Partir de `origin/main`.\n"}, gitignore="")
+    assert verdict["statut"] == "OK", verdict
+
+    verdict = _doc_vs_code(tmp_path, {
+        "README.md": "Partir de `origin/main`, jamais de `origin/disparue`.\n"}, gitignore="")
+    assert verdict["statut"] == "VERIF", verdict
+    assert "`origin/disparue` *(branche inconnue de git)*" in verdict["detail"]

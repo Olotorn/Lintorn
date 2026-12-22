@@ -371,7 +371,7 @@ def test_un_fichier_pousse_nomme_comme_une_option_reste_un_fichier(
     monkeypatch.setattr("sys.argv", ["lintorn", *arguments])
     monkeypatch.setattr(lintorn.controles.projet.doc_vs_code, "controle_doc",
                         lambda: Resultat("Doc vs code", "OK", "rien"))
-    monkeypatch.setattr(lintorn.rapport.markdown, "ecrire_rapport", lambda resultats, hook=False: True)
+    monkeypatch.setattr(lintorn.rapport.markdown, "ecrire_rapport", lambda resultats, hook=False, doc=False: True)
 
     Lintorn.main()
 
@@ -1287,12 +1287,14 @@ def test_pousser_la_seule_version_d_un_sous_module_dit_ok(tmp_path, monkeypatch)
     lib = tmp_path.parent / f"{tmp_path.name}-lib"
     lib.mkdir()
     _git(lib, "init", "-q")
+    _signer(lib)
     (lib / "outil.js").write_text("console.log(1);\n", encoding="utf-8")
     _git(lib, "add", "-A")
     _git(lib, "commit", "-qm", "un")
     depot = _projet_js(tmp_path, monkeypatch)
     assert _git(depot, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(lib),
                 "lib").returncode == 0
+    _signer(depot / "lib")
     _git(depot, "commit", "-qm", "sous-module")
     assert _envoyer(depot, "--no-verify").returncode == 0
     (depot / "lib" / "outil.js").write_text("console.log(2);\n", encoding="utf-8")
@@ -1574,6 +1576,12 @@ def test_pendant_un_push_le_push_d_avant_dans_la_meme_seconde_n_est_pas_accuse(t
 def _git(depot, *arguments):
     return subprocess.run(["git", *arguments], cwd=depot, capture_output=True, text=True,
                           timeout=120, start_new_session=True, check=False)
+
+
+def _signer(depot):
+    """Sans identité, `git commit` échoue : c'est le cas d'une machine neuve ou d'un conteneur."""
+    _git(depot, "config", "user.email", "t@t")
+    _git(depot, "config", "user.name", "t")
 
 
 def _corrige_sans_commiter(depot, nom="f.js"):

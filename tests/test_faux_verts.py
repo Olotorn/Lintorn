@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import datetime
 import os
+import re
 import subprocess
 import sys
 
 import pytest
+from aides import _config_doc_ia
 
 from lintorn import config, noyau
 from lintorn.base import Resultat, lien
@@ -76,6 +78,55 @@ def test_pytest_nomme_les_tests_en_echec(tmp_path, monkeypatch):
     assert resultat.bloquant is True
     assert "test_casse" in resultat.detail
     assert "1 test(s) en echec sur 2" in resultat.resume
+
+
+_ETEINTE = ('connection failed: connection to server at "127.0.0.1", port 5433 failed: '
+            "Connection refused\n\tIs the server running on that host?")
+_SANS_BASE = f"""
+import pytest
+class OperationalError(Exception): pass
+@pytest.fixture
+def db(): raise OperationalError({_ETEINTE!r})
+def test_a(db): pass
+def test_b(): raise OperationalError({_ETEINTE!r})
+def test_sans_base(): pass
+"""
+
+
+def test_une_base_eteinte_est_nommee_et_reste_bloquante(tmp_path, monkeypatch):
+    """« 151 test(s) en echec » faisait chercher 151 bugs : il n'y en avait aucun."""
+    resultat = _tests_pytest(tmp_path, monkeypatch, _SANS_BASE)
+
+    assert resultat.statut == "ALERTE"
+    assert resultat.bloquant is True, "ces tests n'ont rien verifie"
+    assert resultat.resume == ("base de donnees injoignable (port 5433) - "
+                               "c'est la cause des 2 test(s) en echec sur 3")
+    assert "Connection refused" in resultat.detail
+    assert "test_a" in resultat.detail and "test_b" in resultat.detail
+
+
+def test_un_vrai_echec_n_est_pas_noye_sous_la_base_eteinte(tmp_path, monkeypatch):
+    resultat = _tests_pytest(tmp_path, monkeypatch, _SANS_BASE + "def test_bug(): assert False\n")
+
+    assert resultat.resume == "3 test(s) en echec sur 4"
+    assert "test_bug" in resultat.detail
+
+
+@pytest.mark.parametrize(("message", "injoignable"), [
+    ('connection to server at "localhost" (127.0.0.1), port 5433 failed: Connection refused', True),
+    ('connection to server on socket "/run/.s.PGSQL.5432" failed: No such file or directory', True),
+    ("failed to resolve host 'db': [Errno -2] Name or service not known", True),
+    ('could not translate host name "db" to address: Name or service not known', True),
+    ('connection to server at "127.0.0.1", port 5433 failed: FATAL:  password authentication failed', False),
+    ('connection to server at "::1", port 5433 failed: Connection refused\n'
+     'connection to server at "127.0.0.1", port 5433 failed: FATAL:  database "x" does not exist', False),
+    ("HTTPConnectionPool(host='localhost', port=8000): Connection refused", False),
+])
+def test_seule_une_base_qui_ne_repond_pas_est_injoignable(tmp_path, monkeypatch, message, injoignable):
+    resultat = _tests_pytest(tmp_path, monkeypatch, f"def test_a(): raise OSError({message!r})\n")
+
+    assert resultat.statut == "ALERTE"
+    assert resultat.resume.startswith("base de donnees injoignable") is injoignable
 
 
 def test_un_test_qui_ne_s_importe_pas_est_une_alerte_pas_une_panne(tmp_path, monkeypatch):
@@ -399,3 +450,45 @@ def test_un_outil_qui_sort_en_127_de_lui_meme_reste_une_panne(tmp_path, monkeypa
 
     assert resultat.statut == "ERREUR"
     assert resultat.bloquant is True
+
+
+def _regles_ecrites(tmp_path, monkeypatch, cite: str, *regles: tuple[str, str]):
+    """Le verdict sur UNE règle de CLAUDE.md citant `cite`, face à ces (nom, motif)."""
+    _projet(tmp_path, monkeypatch)
+    _config_doc_ia(tmp_path, monkeypatch, f"- Jamais de `{cite}` ici\n",
+                   [{"nom": nom, "motif": re.compile(motif)} for nom, motif in regles])
+    monkeypatch.setattr(config, "COMMANDES", [])
+    monkeypatch.setattr(config, "CONTROLES_INTERNES", {"regles_declarees": True})
+    [resultat] = noyau.executer()
+    return resultat
+
+
+@pytest.mark.parametrize(("cite", "regles"), [
+    ("USER", [("Chemin de machine", r"C:\\Users")]),
+    ("UPDATE", [("Date oubliee", r"update_fields\s*=\s*\[")]),
+    ("user", [("Conteneur en root", r"^USER\s+root")]),
+    ("main", [("Numero reconstruit à la main", r"numero\s*=")]),
+    ("foo.bar", [("L'un ou l'autre", r"foo|bar")]),
+    ("foobar", [("Un", r"foo"), ("Bar", r"zzz")]),
+], ids=["bout de mot", "bout d'identifiant", "autre casse", "mot du nom", "alternatives",
+        "deux regles collees"])
+def test_une_regle_ne_passe_pas_pour_controlee_par_coincidence(tmp_path, monkeypatch, cite, regles):
+    """Un faux « controlee » fait disparaître du rapport une règle que rien ne surveille."""
+    resultat = _regles_ecrites(tmp_path, monkeypatch, cite, *regles)
+
+    assert resultat.statut == "VERIF"
+    assert "1 SANS controle" in resultat.resume
+
+
+@pytest.mark.parametrize(("cite", "motif"), [
+    ("axios.create()", r"\baxios\s*\.\s*create\("),
+    ("null=True", r"null\s*=\s*True"),
+    ("SoftDeleteMixin", r"(?i)import\s+softdeletemixin\b"),
+    ("console.log", r"\b(?:debugger|console\.log)\b"),
+    ("__file__", r"Path\(__file__\)"),
+])
+def test_un_motif_qui_cherche_le_code_cite_couvre_sa_regle(tmp_path, monkeypatch, cite, motif):
+    """Les échappements d'une regex ne cachent pas le code qu'elle cherche."""
+    resultat = _regles_ecrites(tmp_path, monkeypatch, cite, ("Interdit", motif))
+
+    assert resultat.statut == "OK", resultat.resume

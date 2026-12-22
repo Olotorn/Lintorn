@@ -96,7 +96,7 @@ def fautes_de_frappe(texte: str, tables: dict[str, bool],
 
 def _schemas() -> dict[Path, tuple[dict[str, bool], dict[str, set[str]]]]:
     """Ce que chaque fichier de Lintorn peut contenir : ses tables, et les clés de chacune."""
-    controles = {*config.OBJET_DES_CLES, *config._CONTROLES_DEFAUT}
+    controles = {*config.OBJET_DES_CLES, *config._CONTROLES_DEFAUT, *config.REGLAGES_DE_CONTROLE}
     return {
         config.FICHIER_REGLES: ({"regles": True},
                                 {"": {"regles"}, "regles": config._CLES_REGLE}),

@@ -200,6 +200,64 @@ def sans_controle(texte: str) -> str:
     return _RX_CONTROLES.sub("", _RX_SEQUENCES.sub("", texte))
 
 
+# ⚠️ La sortie d'un outil peut porter un MOT DE PASSE : quand les tests ne
+# trouvent pas la base, pytest montre les arguments de la connexion
+# (`conninfo = '... password=...'`, `kwargs = {'password': '...'}`). Le rapport,
+# qu'on envoie pour se faire aider, ne doit pas le porter. Retiré À LA FICHE,
+# lui aussi : la console, les deux rapports et le focus du push n'ont pas à y
+# penser chacun.
+#
+# Le masque ne touche jamais un guillemet ni une barre `\` : le JSON qu'un
+# traducteur lit dans la sortie (npm, pip-audit, OSV) reste lisible. Et chaque
+# répétition est bornée et possessive (`{0,40}+`, python 3.11) : sans cela, une
+# sortie de 30 Mo occupait le motif pendant des heures.
+MASQUE = "[masqué]"
+# Le motif s'ouvre sur les noms, chacun commencé par une lettre : `re` saute
+# alors droit à ces lettres. En IGNORECASE il ne le fait plus, et l'essaie à
+# chaque caractère (17 s et 1 Go sur 32 Mo de sortie piégée). On cherche donc
+# dans une copie en minuscules, de même longueur : ses rangs valent pour le texte.
+_RX_SECRET = re.compile(
+    r"(?:password|passwd|passphrase|pass(?<![a-z]pass)(?![a-z])|passe(?![a-z])|pwd"
+    r"|secret|token|api_?key|access_?key|private_?key|authorization)[\w-]{0,40}+"
+    # 'password': 'x'  ·  PASSWORD = "x"  ·  password=b'x'  ·  \"password\": \"x\" (dans du JSON)
+    r"(?:\\?['\"]?[ \t]{0,20}+[:=]=?[ \t]{0,20}+[bru]{0,2}(?P<q>\\?['\"])"
+    r"(?:(?!(?P=q))(?:\\.|[^\\\n])){0,1000}+(?P=q)"
+    # password=x : collé au `=`, comme dans une chaîne de connexion ou une URL
+    r"|=(?![\[({<])(?P<nu>[^\s'\"`\\&|]{1,1000}))"
+)
+# Ce qu'IGNORECASE prendrait pour un i ou un s, et que `lower()` laisse tel
+# quel, ou change en deux lettres (`İ`) : la copie ne serait plus alignée.
+_HORS_ASCII = "İıſ"
+_VERS_ASCII = str.maketrans(_HORS_ASCII, "iis")
+# postgresql://utilisateur:x@hote. Le motif commence par `://` : un texte
+# littéral, que `re` cherche vite.
+_RX_SECRET_URL = re.compile(r"(?P<debut>://[^\s:/@'\"`]{0,200}:)[^\s/'\"`]{1,500}(?=@)")
+# Une clé privée (SSH, TLS) n'a souvent pas de nom qu'on reconnaîtrait (`pkey`,
+# ou rien), et une RSA dépasse les 1000 signes de `_RX_SECRET` : on la reconnaît
+# à son en-tête. TOUT son corps part : chez une ed25519, la partie secrète ne
+# fait qu'une quarantaine de signes, un bout laissé visible peut être elle.
+# Lignes séparées par de vrais sauts, des espaces, ou des `\n` écrits (repr, JSON).
+_RX_CLE_PRIVEE = re.compile(
+    r"(?P<debut>-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----(?:\s|\\[nr])*+)"
+    r"(?:[A-Za-z0-9+/=]|\\/)++(?:(?:\s|\\[nr])*+(?:[A-Za-z0-9+/=]|\\/)++){0,1000}+"
+)
+
+
+def sans_secret(texte: str) -> str:
+    """`texte` où la valeur d'un mot de passe, d'un jeton ou d'une clé est remplacée par MASQUE."""
+    texte = _RX_CLE_PRIVEE.sub(lambda trouve: trouve["debut"] + MASQUE, texte)
+    # `translate` seulement s'il le faut : sur un texte accentué, il coûte plus que la recherche.
+    copie = texte.translate(_VERS_ASCII) if any(lettre in texte for lettre in _HORS_ASCII) else texte
+    morceaux, fin = [], 0
+    for trouve in _RX_SECRET.finditer(copie.lower()):
+        # Seule la valeur part : le nom et les guillemets restent, pris dans le texte.
+        coupe = trouve.start("nu") if trouve["nu"] is not None else trouve.end("q")
+        morceaux += [texte[fin:coupe], MASQUE, trouve["q"] or ""]
+        fin = trouve.end()
+    texte = "".join(morceaux) + texte[fin:]
+    return _RX_SECRET_URL.sub(lambda trouve: trouve["debut"] + MASQUE, texte)
+
+
 _CHAMPS_TEXTE = ("titre", "resume", "detail")
 
 
@@ -208,7 +266,7 @@ class Resultat:
 
     def __setattr__(self, nom: str, valeur) -> None:
         if nom in _CHAMPS_TEXTE and isinstance(valeur, str):
-            valeur = sans_controle(valeur)
+            valeur = sans_secret(sans_controle(valeur))
         super().__setattr__(nom, valeur)
 
     def __init__(self, titre: str, statut: str, resume: str, detail: str = "",
@@ -260,6 +318,26 @@ class Resultat:
 _FIN_MAX = DETAIL_MAX // 4
 
 
+def cloture_pour(texte: str) -> str:
+    """Une clôture de bloc plus longue que toute suite de backticks du texte.
+
+    Une sortie brute qui contient ``` fermait le bloc : la suite s'affichait
+    comme du Markdown, de quoi y glisser une fausse section.
+    """
+    plus_longue = max((len(suite) for suite in re.findall(r"`+", texte)), default=0)
+    return "`" * max(3, plus_longue + 1)
+
+
+def ferme_le_bloc(ligne: str, ouverture: str) -> bool:
+    """Cette ligne ferme-t-elle le bloc ouvert par `ouverture` (ses seuls backticks) ?
+
+    Comme en Markdown : une ligne de backticks au moins aussi longue, rien
+    d'autre. Un ``` DANS une sortie clôturée par ```` n'est que du texte.
+    """
+    nu = ligne.strip()
+    return nu.startswith(ouverture) and not nu.lstrip("`")
+
+
 def detail_du_rapport(resultat: Resultat) -> str:
     """Le détail tel que les DEUX rapports l'affichent : entier, ou coupé.
 
@@ -284,18 +362,24 @@ def detail_du_rapport(resultat: Resultat) -> str:
         nu = ligne.strip()
         cloture = ouvert[-1]
         if markdown and nu.startswith("```"):
-            cloture = None if cloture else nu[:len(nu) - len(nu.lstrip("`"))]
+            if cloture is None:
+                cloture = nu[:len(nu) - len(nu.lstrip("`"))]
+            elif ferme_le_bloc(nu, cloture):
+                cloture = None
         ouvert.append(cloture)
 
     # La fin : des paragraphes ENTIERS en Markdown (un tableau sans son
-    # en-tête ne se lit plus), de simples lignes dans une sortie brute.
+    # en-tête ne se lit plus), de simples lignes dans une sortie brute ou dans
+    # un bloc de code, rouvert après l'annonce. Sans cela, la sortie de pytest
+    # mise en bloc perdait sa dernière ligne : son bilan.
     taille = [0] * (len(lignes) + 1)
     for numero in range(len(lignes) - 1, -1, -1):
         taille[numero] = taille[numero + 1] + len(lignes[numero]) + 1
     debut_fin = len(lignes)
     for numero in range(1, len(lignes)):
-        coupure_propre = not markdown or (not lignes[numero - 1].strip()
-                                          and ouvert[numero] is None)
+        dans_un_bloc = ouvert[numero] is not None and ouvert[numero + 1] is not None
+        coupure_propre = not markdown or dans_un_bloc or (not lignes[numero - 1].strip()
+                                                         and ouvert[numero] is None)
         if coupure_propre and taille[numero] <= _FIN_MAX:
             debut_fin = numero
             break
@@ -322,6 +406,8 @@ def detail_du_rapport(resultat: Resultat) -> str:
     if markdown:
         annonce = f"*{annonce}*"
     fin = ["", *lignes[debut_fin:]] if debut_fin < len(lignes) else []
+    if fin and ouvert[debut_fin]:
+        fin.insert(1, ouvert[debut_fin])
     return "\n".join([*tete, "", annonce, *fin])
 
 

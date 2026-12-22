@@ -42,6 +42,16 @@ def test_chaque_nom_court_est_dans_l_aide():
             assert f"lintorn {nom}" in aide.AIDE, f"`lintorn {nom}` absent de --help"
 
 
+@pytest.mark.parametrize("doc", ["README.md", "GUIDE.md"])
+def test_chaque_nom_court_est_dans_la_doc(doc):
+    """`lintorn menage` et `lintorn bloc` étaient dans l'aide et absents du README."""
+    texte = (Path(__file__).parent.parent / doc).read_text(encoding="utf-8")
+    absents = [nom for nom in cli.NOMS_COURTS if nom != "aide" and f"\nlintorn {nom} " not in
+               texte.replace("\n    lintorn ", "\nlintorn ")]
+
+    assert not absents
+
+
 def test_une_faute_de_frappe_propose_le_nom_court(monkeypatch, capsys):
     monkeypatch.setattr("sys.argv", ["lintorn", "rapdie"])
     assert cli.main() == 2

@@ -39,6 +39,8 @@ def test_est_un_chemin_rejette_ce_qui_est_du_code():
         ".../debloquer",           # un chemin tronqué dans une phrase
         ".tsx",                    # une extension citée seule
         "https://exemple.fr/x.md",  # une URL
+        "file:///srv/index.html",  # une adresse d'un autre schéma
+        "git@exemple.fr:compte/projet.git",  # un dépôt, à la manière de ssh
         "STATUT_CHOICES",          # un nom de constante
     ):
         assert not lintorn.controles.projet.chemins_cites.est_un_chemin(token), (

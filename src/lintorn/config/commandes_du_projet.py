@@ -17,6 +17,7 @@ from .. import config
 #     cwd      = "api"          # relatif à la racine ; absent = la racine
 #     bloquant = false
 #     lent     = false
+#     par_bloc = false          # true = voir `bloc.py`
 #
 # ⚠️ CE QUE ÇA IMPLIQUE, ET IL FAUT LE SAVOIR : ces commandes sont EXÉCUTÉES.
 # Un `pyproject.toml` cloné depuis un dépôt inconnu peut donc faire tourner ce
@@ -31,7 +32,7 @@ TRADUCTEURS_CONNUS = ("ruff", "deploy", "npm_audit", "osv", "pip_audit", "tsc",
 
 
 _CLES_COMMANDE = {"cle", "titre", "cmd", "cwd", "bloquant", "traduction",
-                  "lent", "codes_alerte"}
+                  "lent", "par_bloc", "codes_alerte"}
 
 
 def _commandes_du_projet() -> list[dict]:
@@ -78,7 +79,7 @@ def _commandes_du_projet() -> list[dict]:
                        f" - connus : {', '.join(config.TRADUCTEURS_CONNUS)}")
             soucis.append(f"commande '{cle}' : traduction '{traduction}' inconnue{conseil}")
             continue
-        drapeaux_faux = [nom for nom in ("bloquant", "lent")
+        drapeaux_faux = [nom for nom in ("bloquant", "lent", "par_bloc")
                          if nom in brute and not isinstance(brute[nom], bool)]
         if drapeaux_faux:
             soucis.append(f"commande '{cle}' : {', '.join(drapeaux_faux)} n'accepte que "
@@ -97,6 +98,7 @@ def _commandes_du_projet() -> list[dict]:
             "bloquant": bool(brute.get("bloquant", False)),
             "traduction": brute.get("traduction"),
             "lent": bool(brute.get("lent", False)),
+            "par_bloc": bool(brute.get("par_bloc", False)),
             "codes_alerte": tuple(codes),
             # Écrite par le projet : sa ligne entière entre dans l'accord.
             "du_projet": True,

@@ -13,7 +13,10 @@ import time
 
 import pytest
 
-from lintorn import config, noyau
+from lintorn import cli, config, noyau
+from lintorn.base import Resultat
+from lintorn.controles.projet import menage_memoire
+from lintorn.rapport import focus
 
 HIER = datetime.date.today() - datetime.timedelta(days=1)
 # Sous Windows, `st_ctime` est l'heure de création : la fraîcheur n'y lit que
@@ -337,3 +340,227 @@ def test_un_vieux_nom_reste_dans_un_reglage_ne_fait_pas_exister_la_fonction(tmp_
 
     assert resultat.statut == "ALERTE", resultat.resume
     assert "stock.bouger_stock()" in resultat.detail
+
+
+# ── La taille des fichiers IA ────────────────────────────────────────────────
+def _fichiers_ia(tmp_path, monkeypatch, fichiers: dict[str, str], index: str | None = None,
+                 non_supportees: list[tuple[str, str]] = ()):
+    """Un projet dont les fichiers d'instructions IA sont `fichiers` ; `index` = le MEMORY.md."""
+    projet = tmp_path / "projet"
+    for nom, contenu in fichiers.items():
+        (projet / nom).parent.mkdir(parents=True, exist_ok=True)
+        (projet / nom).write_text(contenu, encoding="utf-8")
+    projet.mkdir(exist_ok=True)
+    memoire = None
+    if index is not None:
+        memoire = tmp_path / "memoire"
+        memoire.mkdir()
+        (memoire / "MEMORY.md").write_text(index, encoding="utf-8")
+    monkeypatch.setattr(config, "RACINE", projet)
+    monkeypatch.setattr(config, "DOCS_IA", sorted(projet / nom for nom in fichiers))
+    monkeypatch.setattr(config, "MEMOIRE_IA", memoire)
+    monkeypatch.setattr(config, "MEMOIRE_PAR_RESSEMBLANCE", False)
+    monkeypatch.setattr(config, "IA_NON_SUPPORTEES", list(non_supportees))
+    monkeypatch.setattr(config, "COMMANDES", [])
+    return _controle(monkeypatch, "taille_ia", "Taille des fichiers IA")
+
+
+def test_un_claude_md_a_85_pourcent_de_sa_limite_previent(tmp_path, monkeypatch):
+    """Le cas vécu : un CLAUDE.md qui grossit, et Lintorn qui ne disait rien."""
+    resultat = _fichiers_ia(tmp_path, monkeypatch, {"CLAUDE.md": "x" * 34_000})
+
+    assert resultat.statut == "VERIF", resultat.resume
+    assert resultat.bloquant is False
+    assert "CLAUDE.md bientot sature" in resultat.resume
+    assert "34 000 / 40 000 signes, 85 %" in resultat.resume
+    assert "CLAUDE.md" in resultat.fichiers, "le focus du push doit pouvoir le nommer"
+
+
+def test_un_claude_md_trop_long_est_en_alerte_sans_bloquer(tmp_path, monkeypatch):
+    resultat = _fichiers_ia(tmp_path, monkeypatch, {"CLAUDE.md": "x" * 41_000})
+
+    assert resultat.statut == "ALERTE", resultat.resume
+    assert resultat.bloquant is False, "un fichier trop long se raccourcit, il ne bloque pas un push"
+    assert "DEPASSE" in resultat.resume
+
+
+def test_un_claude_md_court_est_au_vert_et_dit_ce_qu_il_a_mesure(tmp_path, monkeypatch):
+    resultat = _fichiers_ia(tmp_path, monkeypatch, {"CLAUDE.md": "x" * 10_000})
+
+    assert resultat.statut == "OK", resultat.resume
+    assert "1 fichier(s) mesure(s)" in resultat.resume
+    assert "25 %" in resultat.resume
+
+
+def test_un_agents_md_accentue_se_mesure_en_octets_comme_codex(tmp_path, monkeypatch):
+    """20 000 signes accentués font 40 000 octets : sous la limite en signes, déjà coupé par Codex."""
+    resultat = _fichiers_ia(tmp_path, monkeypatch, {"AGENTS.md": "é" * 20_000})
+
+    assert resultat.statut == "ALERTE", resultat.resume
+    assert "octets" in resultat.resume
+
+
+def test_deux_agents_md_sous_la_limite_la_depassent_ensemble(tmp_path, monkeypatch):
+    """Codex lit la chaîne entière : la racine, puis le sous-dossier."""
+    resultat = _fichiers_ia(tmp_path, monkeypatch, {
+        "AGENTS.md": "x" * 20_000, "back/AGENTS.md": "x" * 15_000})
+
+    assert resultat.statut == "ALERTE", resultat.resume
+    assert resultat.resume.startswith("back/AGENTS.md DEPASSE")
+    assert "avec les AGENTS.md des dossiers au-dessus" in resultat.detail
+    assert "back/AGENTS.md" in resultat.fichiers
+
+
+def test_un_fichier_sans_limite_publiee_n_est_jamais_dit_au_vert(tmp_path, monkeypatch):
+    """Aucune limite pour GEMINI.md : en inventer une serait deviner, se taire serait mentir."""
+    resultat = _fichiers_ia(tmp_path, monkeypatch, {"GEMINI.md": "x" * 100_000})
+
+    assert resultat.statut == "INDISPONIBLE", resultat.resume
+    assert "rien de mesure" in resultat.resume
+    assert "GEMINI.md" in resultat.resume
+
+
+def test_l_index_de_la_memoire_coupe_a_200_lignes(tmp_path, monkeypatch):
+    """Au-delà de 200 lignes, Claude Code ne charge plus la suite de MEMORY.md, même courtes."""
+    resultat = _fichiers_ia(tmp_path, monkeypatch, {}, index="- ligne\n" * 210)
+
+    assert resultat.statut == "ALERTE", resultat.resume
+    assert "MEMORY.md (memoire) DEPASSE" in resultat.resume
+    assert "210 / 200 lignes" in resultat.resume
+    assert not resultat.fichiers, "l'index vit hors du depot : aucun push ne le porte"
+
+
+def test_sans_fichier_ia_ni_memoire_rien_n_est_mesure(tmp_path, monkeypatch):
+    resultat = _fichiers_ia(tmp_path, monkeypatch, {})
+
+    assert resultat.statut == "INDISPONIBLE", resultat.resume
+    assert "rien a mesurer" in resultat.resume
+
+
+def test_un_claude_md_pousse_pres_de_sa_limite_est_nomme_par_le_focus(tmp_path, monkeypatch):
+    """Le focus le nomme, sans le compter LU : mesurer sa taille n'est pas vérifier ce qu'il dit."""
+    resultat = _fichiers_ia(tmp_path, monkeypatch, {"CLAUDE.md": "x" * 34_000})
+    assert focus.focus_sur([resultat], ["CLAUDE.md"]).statut == "INDISPONIBLE"
+
+    lecteur = Resultat("Regles enoncees vs controlees", "OK", "rien a signaler")
+    vu = focus.focus_sur([lecteur, resultat], ["CLAUDE.md"])
+    assert vu.statut == "VERIF", vu.resume
+    assert "Taille des fichiers IA" in vu.detail
+
+
+def test_une_memoire_que_lintorn_ne_sait_pas_lire_est_annoncee(tmp_path, monkeypatch):
+    """Un projet qui n'a que des règles Windsurf : Lintorn le dit, il ne se tait pas."""
+    resultat = _fichiers_ia(tmp_path, monkeypatch, {},
+                            non_supportees=[(".windsurfrules", "Windsurf")])
+
+    assert resultat.statut == "INDISPONIBLE", resultat.resume
+    assert "Windsurf : pas encore supporte par Lintorn" in resultat.resume
+    assert ".windsurfrules" in resultat.detail
+
+
+def test_a_cote_d_un_claude_md_mesure_la_memoire_non_supportee_reste_nommee(tmp_path, monkeypatch):
+    resultat = _fichiers_ia(tmp_path, monkeypatch, {"CLAUDE.md": "x" * 1_000},
+                            non_supportees=[(".cursor/rules/style.mdc", "Cursor")])
+
+    assert resultat.statut == "OK", resultat.resume
+    assert "Cursor : pas encore supporte par Lintorn (1 fichier(s))" in resultat.resume
+
+
+def test_les_fichiers_d_assistants_non_supportes_sont_reperes(tmp_path, monkeypatch):
+    """Repérés dans le dépôt ; pas dans des fixtures, ni quand `fichiers_ia` les fait lire."""
+    noms = [".windsurfrules", "web/.cursor/rules/style.mdc", "tests/fixtures/.windsurfrules",
+            ".clinerules/regles.md", "src/cursor.py", "README.md"]
+    monkeypatch.setattr(config, "RACINE", tmp_path)
+    monkeypatch.setattr(config, "_FICHIERS", [tmp_path / nom for nom in noms])
+    monkeypatch.setattr(config, "_NOMS_IA", {"claude.md"})
+    monkeypatch.setattr(config, "_CHEMINS_IA", [".clinerules/*"])
+
+    assert config._ia_non_supportees() == [
+        (".windsurfrules", "Windsurf"), ("web/.cursor/rules/style.mdc", "Cursor")]
+
+
+# ── Le ménage de la mémoire ──────────────────────────────────────────────────
+def _depot_qui_pousse(tmp_path, monkeypatch, push: list[str], distant: bool = True):
+    """Un projet avec une mémoire, et un push par date de `push` (« 2026-01-01T10:00:00 »)."""
+    projet = tmp_path / "projet"
+    projet.mkdir()
+    (projet / "CLAUDE.md").write_text("Consignes.\n", encoding="utf-8")
+    _git(projet, "init", "-q")
+    if distant:
+        subprocess.run(["git", "init", "-q", "--bare", str(tmp_path / "distant.git")], check=True)
+        _git(projet, "remote", "add", "origin", str(tmp_path / "distant.git"))
+    for numero, date in enumerate(push):
+        _git(projet, "commit", "-q", "--allow-empty", "-m", f"c{numero}", date=date)
+        _git(projet, "push", "-q", "origin", "HEAD:main", date=date)
+    lintorn = projet / ".lintorn"
+    monkeypatch.setattr(config, "RACINE", projet)
+    monkeypatch.setattr(config, "SOUS_GIT", True)
+    monkeypatch.setattr(config, "SOMMET_GIT", projet)
+    monkeypatch.setattr(config, "DOSSIER_LINTORN", lintorn)
+    monkeypatch.setattr(config, "ETAT", lintorn / "etat.json")
+    monkeypatch.setattr(config, "DOCS_IA", [projet / "CLAUDE.md"])
+    monkeypatch.setattr(config, "MEMOIRE_IA", None)
+    monkeypatch.setattr(config, "COMMANDES", [])
+    monkeypatch.setattr(menage_memoire, "PUSH_AVANT_RAPPEL", 2)
+    return projet
+
+
+def _menage(monkeypatch):
+    return _controle(monkeypatch, "menage_memoire", "Menage memoire IA")
+
+
+def test_sans_menage_note_lintorn_le_rappelle_apres_assez_de_push(tmp_path, monkeypatch):
+    _depot_qui_pousse(tmp_path, monkeypatch, ["2026-01-01T10:00:00", "2026-01-02T10:00:00"])
+
+    resultat = _menage(monkeypatch)
+
+    assert resultat.statut == "VERIF", resultat.resume
+    assert resultat.bloquant is False
+    assert "aucun menage note, 2 push" in resultat.resume
+    assert "lintorn menage" in resultat.resume
+    assert "Lintorn ne sait pas faire ce ménage" in resultat.detail
+
+
+def test_seuls_les_push_d_apres_le_menage_comptent(tmp_path, monkeypatch, capsys):
+    _depot_qui_pousse(tmp_path, monkeypatch, ["2026-01-01T10:00:00", "2026-01-02T10:00:00"])
+    monkeypatch.setattr("sys.argv", ["lintorn", "menage"])
+    assert cli.main() == 0
+    assert "Menage de la memoire note le" in capsys.readouterr().out
+
+    resultat = _menage(monkeypatch)
+
+    assert resultat.statut == "OK", resultat.resume
+    assert "0 push depuis" in resultat.resume
+    assert "dernier menage le" in resultat.resume
+
+
+def test_deux_branches_poussees_ensemble_font_un_seul_push(tmp_path, monkeypatch):
+    projet = _depot_qui_pousse(tmp_path, monkeypatch, ["2026-01-01T10:00:00"])
+    _git(projet, "branch", "autre")
+    _git(projet, "commit", "-q", "--allow-empty", "-m", "deux", date="2026-01-02T10:00:00")
+    _git(projet, "push", "-q", "origin", "HEAD:main", "autre:autre", date="2026-01-02T10:00:00")
+
+    resultat = _menage(monkeypatch)
+
+    assert "2 push" in resultat.resume, resultat.resume
+
+
+def test_sans_depot_distant_le_rappel_ne_se_tait_pas_en_vert(tmp_path, monkeypatch):
+    """Aucun push n'y est jamais noté : un « 0 push » au vert le serait pour toujours."""
+    _depot_qui_pousse(tmp_path, monkeypatch, [], distant=False)
+
+    resultat = _menage(monkeypatch)
+
+    assert resultat.statut == "INDISPONIBLE", resultat.resume
+    assert "aucun depot distant" in resultat.resume
+
+
+def test_sans_memoire_il_n_y_a_rien_a_menager(tmp_path, monkeypatch, capsys):
+    _depot_qui_pousse(tmp_path, monkeypatch, [])
+    monkeypatch.setattr(config, "DOCS_IA", [])
+
+    assert _menage(monkeypatch).statut == "INDISPONIBLE"
+    monkeypatch.setattr("sys.argv", ["lintorn", "menage"])
+    assert cli.main() == 1
+    assert "rien a noter" in capsys.readouterr().out
+    assert not config.ETAT.exists()

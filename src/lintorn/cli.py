@@ -82,6 +82,9 @@ COMMANDES = [
     (("--confiance",),
      lambda args: commandes.confiance.retirer() if "--rm" in args
      else commandes.confiance.accorder(sans_demander="--oui" in args)),
+    (("--bloc",),
+     lambda args: commandes.bloc.eteindre() if "--rm" in args
+     else commandes.bloc.allumer()),
     (("--installer-outils",),
      lambda args: commandes.outils.installer_outils(sans_demander="--oui" in args)),
     (("--guide",), lambda args: aide.afficher_guide()),
@@ -90,7 +93,9 @@ COMMANDES = [
      lambda args: commandes.regles.tester() if "--test" in args
      else commandes.regles.esquisser_regles()),
     (("--corriger",), lambda args: commandes.corrige.corriger()),
-    (("--rapport",), lambda args: commandes.rapport.ouvrir(push=False)),
+    (("--menage",), lambda args: commandes.menage.noter()),
+    (("--rapport",), lambda args: commandes.rapport.ouvrir()),
+    (("--rapport-doc",), lambda args: commandes.rapport.ouvrir(doc=True)),
     (("--rapport-push",), lambda args: commandes.rapport.ouvrir(push=True)),
     (("--maj-securite",),
      lambda args: commandes.securite.maj_securite(appliquer="--appliquer" in args)),
@@ -116,12 +121,15 @@ NOMS_COURTS = {
     "init": ["--init"],
     "regles": ["--esquisser-regles"],       # + `--test` pour essayer chaque regle
     "corrige": ["--corriger"],
+    "menage": ["--menage"],
     "status": ["--status"],
     "rapport": ["--rapport"],
+    "rapport-doc": ["--rapport-doc"],
     "rapport-push": ["--rapport-push"],
     "confiance": ["--confiance"],
     "hook": ["--installer-hook"],
     "outils": ["--installer-outils"],
+    "bloc": ["--bloc"],
     "pip-audit": ["--maj-securite"],       # + `--appliquer` pour installer vraiment
     "guide": ["--guide"],
     "help": ["--help"],
@@ -151,7 +159,7 @@ _PRECISIONS = {"--force", "--oui", "--appliquer", "--rm", "--test"}     # lues p
 # La commande que chaque précision précise. Seule, `--force` lançait un audit
 # complet sans rien dire de l'option qu'on venait de taper.
 _PRECISIONS_DE = {"--force": ("--init", "--installer-hook"),
-                  "--rm": ("--installer-hook", "--confiance"),
+                  "--rm": ("--installer-hook", "--confiance", "--bloc"),
                   "--test": ("--esquisser-regles",),
                   "--oui": ("--confiance", "--installer-outils"),
                   "--appliquer": ("--maj-securite",)}

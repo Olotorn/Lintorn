@@ -50,9 +50,16 @@ _RX_DOSSIER_JOURNAL = re.compile(r"change[-_ ]?logs?|release[-_ ]?notes?|release
 _SEUIL_AUTRE_GENRE = 0.5
 
 
+# Le marqueur POSÉ, en commentaire : `<!-- … -->`, `{/* … */}` en MDX, `.. …` en
+# reST. Une note qui le NOMME n'est pas prospective : la croire sur ce mot
+# excusait ses chemins morts.
+_RX_PROSPECTIF = re.compile(r"(?:<!--|\{/\*|^\s*\.\.)\s*lintorn:prospectif\b", re.M)
+_RX_CODE_EN_LIGNE = re.compile(r"`[^`\n]+`")
+
+
 def _genre_du_document(doc, texte: str, cites: int, absents: int) -> str:
     """Ce qui autorise ce document à citer des fichiers absents, ou "" sinon."""
-    if "lintorn:prospectif" in texte:
+    if _RX_PROSPECTIF.search(_RX_CODE_EN_LIGNE.sub("", texte)):
         return "doc prospectif"
     if _RX_JOURNAL.search(doc.name) or any(
             _RX_DOSSIER_JOURNAL.fullmatch(dossier) for dossier in _dossiers_sous_la_racine(doc)):
@@ -123,9 +130,12 @@ def _verifier_documents(titre: str, documents: list, bloquant_possible: bool,
     verifies = 0
     fonctions = 0                 # fonctions citées `ainsi()`, comptées à part des chemins
     code: chemins_cites.Code | None = None   # lu au premier besoin : la plupart des docs n'en citent pas
+    distants: chemins_cites.Distants | None = None   # demandé à git au premier besoin
     illisibles: list[str] = []    # impossibles à ouvrir : droits, autre propriétaire
-    # (doc, texte, cités, chemins absents, fonctions absentes avec « qualifiée par le projet »)
-    lus: list[tuple[Path, str, int, list[str], list[tuple[str, bool]]]] = []
+    # (doc, texte, cités, chemins absents, mis à part, fonctions absentes avec
+    # « qualifiée par le projet »)
+    lus: list[tuple[Path, str, int, list[str], list[tuple[str, str, str]],
+                    list[tuple[str, bool]]]] = []
 
     for doc in existants:
         # `errors="replace"` couvre un contenu mal encodé, pas un fichier qu'on
@@ -143,6 +153,7 @@ def _verifier_documents(titre: str, documents: list, bloquant_possible: bool,
         deja_vus: set[str] = set()
         cites = 0
         absents: list[str] = []
+        a_part: list[tuple[str, str, str]] = []    # (token, mention, raison)
         fonctions_absentes: list[tuple[str, bool]] = []
         for token in citations:
             token = token.strip().rstrip("/").removeprefix("./")
@@ -162,17 +173,30 @@ def _verifier_documents(titre: str, documents: list, bloquant_possible: bool,
             if not chemins_cites.est_un_chemin(token) or token in deja_vus:
                 continue
             deja_vus.add(token)
+            present = chemins_cites.existe(token, index_noms, depuis=doc.parent)
+            # Ni cités ni absents : comptés comme des fichiers, `docker.io/…` ou
+            # `~/logs` (la machine du lecteur, un serveur) faisaient d'une vraie
+            # doc un « autre genre », et excusaient ses chemins morts.
+            if not present and chemins_cites.ressemble_a_une_adresse(token, depuis=doc.parent):
+                a_part.append((token, "une adresse, pas un fichier", "adresse(s)"))
+                continue
+            if not present and chemins_cites.hors_du_depot(token):
+                a_part.append((token, "hors du depot", "hors du depot"))
+                continue
             verifies += 1
             cites += 1
-            if not chemins_cites.existe(token, index_noms, depuis=doc.parent):
+            if not present and "/" in token:
+                distants = distants or chemins_cites.distants_connus()
+                present = token in distants.branches or token in distants.depots
+            if not present:
                 absents.append(token)
-        lus.append((doc, texte, cites, absents, fonctions_absentes))
+        lus.append((doc, texte, cites, absents, a_part, fonctions_absentes))
 
     # Une seule question à git pour tous les documents : il répond en bloc.
     locaux = chemins_cites._locaux_par_construction(
-        [(doc.parent, token) for doc, _, _, absents, _ in lus for token in absents], arbre)
+        [(doc.parent, token) for doc, _, _, absents, _, _ in lus for token in absents], arbre)
 
-    for doc, texte, cites, absents, fonctions_absentes in lus:
+    for doc, texte, cites, absents, a_part, fonctions_absentes in lus:
         # ── Document PROSPECTIF ──────────────────────────────────────────────
         # Une note de conception, une roadmap, un ADR ou un post-mortem citent
         # LÉGITIMEMENT des fichiers qui n'existent pas : pas encore (module à
@@ -199,6 +223,8 @@ def _verifier_documents(titre: str, documents: list, bloquant_possible: bool,
         else:
             source = f"`{doc.name}`"
 
+        non_verifies += [(f"{source} → `{token}` *({mention})*", raison)
+                         for token, mention, raison in a_part]
         for token in absents:
             ligne = f"{source} → `{token}`"
             # Un fichier que le `.gitignore` du projet déclare local
@@ -209,18 +235,13 @@ def _verifier_documents(titre: str, documents: list, bloquant_possible: bool,
                 doc_locaux += 1
                 non_verifies.append((f"{ligne} *(gitignore : fichier local)*",
                                      "gitignore(s)"))
-            # ⚠️ `~/.config/outil.toml`, `/etc/nginx/nginx.conf` : une doc parle
-            # AUSSI de la machine du lecteur. Ces chemins-là ne sont pas des
-            # affirmations sur le dépôt, et Lintorn bloquait le push dessus.
-            # On les LISTE quand même — consultatif : rien n'en garantit la
-            # justesse non plus.
-            elif token.startswith(("~", "/")) or re.match(r"^[A-Za-z]:[\\/]", token):
-                doc_incertains.append(f"{ligne} *(hors du depot)*")
             # Une extension explicite = une affirmation vérifiable. Sans extension,
             # ça peut être du texte → consultatif, on ne bloque pas dessus.
             elif (re.search(r"\.\w{2,4}(:\d|$)", token)
                   or re.sub(r":\d+(-\d+)?$", "", token).endswith(config.EXTENSIONS)):
                 doc_certains.append(ligne)
+            elif distants and token.split("/")[0] in distants.noms:
+                doc_incertains.append(f"{ligne} *(branche inconnue de git)*")
             else:
                 doc_incertains.append(ligne)
         for token, du_projet in fonctions_absentes:
@@ -262,14 +283,30 @@ def _verifier_documents(titre: str, documents: list, bloquant_possible: bool,
             illisibles_md, bloquant=False, detail_markdown=True,
         )
 
+    # Ce qui n'a pas pu être vérifié est COMPTÉ, par raison : sans ce
+    # compte, un chemin écarté passerait pour un chemin juste.
+    non_verifies_resume = non_verifies_md = ""
+    if non_verifies:
+        par_raison: dict[str, int] = {}
+        for _, raison in non_verifies:
+            par_raison[raison] = par_raison.get(raison, 0) + 1
+        non_verifies_resume = (f", {len(non_verifies)} non verifie(s) : " + ", ".join(
+            f"{n} {raison}" for raison, n in sorted(par_raison.items())))
+        non_verifies_md = ("**NON VÉRIFIÉS** — Lintorn ne peut pas trancher sur ces "
+                           "chemins : ils ne comptent ni comme justes, ni comme faux. "
+                           "La raison est indiquée à chaque ligne.\n\n"
+                           + "\n".join(f"- {x}" for x in sorted({x for x, _ in non_verifies})))
+
     if verifies == 0 and fonctions == 0:
         lus = len(existants) - len(illisibles)
         return Resultat(
             titre, "INDISPONIBLE",
-            f"{lus} document(s) lu(s), AUCUN chemin cite - rien a verifier"
+            f"{lus} document(s) lu(s), AUCUN chemin {'du depot ' if non_verifies else ''}cite"
+            " - rien a verifier" + non_verifies_resume
             + (f", {len(illisibles)} ILLISIBLE(S)" if illisibles else "")
             + ecartes_resume,
             (illisibles_md + "\n\n" if illisibles else "") +
+            (non_verifies_md + "\n\n" if non_verifies else "") +
             (ecartes_detail + "\n\n" if ecartes_detail else "") +
             "Lintorn ne verifie que les chemins ecrits comme du code : "
             "`services/api.ts` en Markdown (`.md`, `.mdx`), ``services/api.ts`` "
@@ -295,15 +332,7 @@ def _verifier_documents(titre: str, documents: list, bloquant_possible: bool,
         resume += f", {autre_genre} doc(s) d'un autre genre"
     if illisibles:
         resume += f", {len(illisibles)} ILLISIBLE(S)"
-    # Ce qui n'a pas pu être vérifié est COMPTÉ, par raison : sans ce
-    # compte, un chemin écarté passerait pour un chemin juste.
-    if non_verifies:
-        par_raison: dict[str, int] = {}
-        for _, raison in non_verifies:
-            par_raison[raison] = par_raison.get(raison, 0) + 1
-        resume += (f", {len(non_verifies)} non verifie(s) : "
-                   + ", ".join(f"{n} {raison}" for raison, n in sorted(par_raison.items())))
-    resume += ecartes_resume
+    resume += non_verifies_resume + ecartes_resume
 
     sections = []
     if certains:
@@ -317,10 +346,7 @@ def _verifier_documents(titre: str, documents: list, bloquant_possible: bool,
                         "prospective. La raison est indiquée à chaque ligne.\n\n"
                         + "\n".join(f"- {x}" for x in sorted(set(incertains))))
     if non_verifies:
-        sections.append("**NON VÉRIFIÉS** — Lintorn ne peut pas trancher sur ces "
-                        "chemins : ils ne comptent ni comme justes, ni comme faux. "
-                        "La raison est indiquée à chaque ligne.\n\n"
-                        + "\n".join(f"- {x}" for x in sorted({x for x, _ in non_verifies})))
+        sections.append(non_verifies_md)
     if illisibles:
         sections.append(illisibles_md)
     if ecartes_detail:

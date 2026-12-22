@@ -142,6 +142,59 @@ def _instructions_ia() -> list[Path]:
     return sorted(trouves)
 
 
+# Les fichiers d'instructions d'assistants que Lintorn ne sait PAS ENCORE lire
+# comme tels : ni leur taille ni les règles qu'ils énoncent ne sont contrôlées.
+# Les nommer, c'est éviter qu'un projet qui n'a qu'eux se croie couvert.
+# Même forme que `fichiers_ia` : un nom partout, un chemin depuis tout sous-projet.
+_IA_NON_SUPPORTEES = [
+    (".windsurfrules", "Windsurf"),
+    (".windsurf/rules/*", "Windsurf"),
+    (".cursor/rules/*", "Cursor"),
+    (".clinerules", "Cline"),
+    (".clinerules/*", "Cline"),
+    (".roorules", "Roo Code"),
+    (".roo/rules/*", "Roo Code"),
+    (".github/instructions/*.instructions.md", "GitHub Copilot"),
+    (".junie/guidelines.md", "Junie"),
+    (".kiro/steering/*", "Kiro"),
+    (".amazonq/rules/*", "Amazon Q"),
+    (".continue/rules/*", "Continue"),
+]
+
+
+def correspond_au_motif(relatif: str, motif: str) -> bool:
+    """`relatif` (depuis la racine, en `/`) répond-il à `motif`, à la façon de `fichiers_ia` ?"""
+    relatif, motif = relatif.lower(), motif.lower().strip("/")
+    if "/" not in motif:
+        return relatif.rsplit("/", 1)[-1] == motif
+    return fnmatch(relatif, motif) or fnmatch(relatif, "*/" + motif)
+
+
+def _ia_non_supportees() -> list[tuple[str, str]]:
+    """(chemin depuis la racine, assistant) des fichiers d'instructions que Lintorn ne lit pas encore.
+
+    Un fichier que `fichiers_ia` désigne n'en est plus : le projet a choisi de le faire lire.
+    """
+    trouves = []
+    racine = str(config.RACINE).rstrip("/\\")
+    # Le début fixe de chaque motif, cherché en texte avant tout `fnmatch` :
+    # un dépôt de cent mille fichiers n'en a presque aucun qui s'en approche.
+    debuts = {motif.split("*", 1)[0].lower() for motif, _ in config._IA_NON_SUPPORTEES}
+    for fichier in config._FICHIERS:
+        relatif = str(fichier)[len(racine) + 1:].replace("\\", "/")
+        bas = relatif.lower()
+        if not any(debut in bas for debut in debuts):
+            continue
+        if set(bas.split("/")[:-1]) & config.DOSSIERS_DE_FIXTURES:
+            continue
+        assistant = next((nom for motif, nom in config._IA_NON_SUPPORTEES
+                          if config.correspond_au_motif(relatif, motif)), None)
+        if assistant is None or config._est_un_fichier_ia(relatif) or config.sous_ignores(fichier):
+            continue
+        trouves.append((relatif, assistant))
+    return sorted(trouves)
+
+
 # Le début de l'origine d'une mémoire retenue sur la seule foi de son nom.
 PAR_RESSEMBLANCE = "trouvee par RESSEMBLANCE de nom"
 

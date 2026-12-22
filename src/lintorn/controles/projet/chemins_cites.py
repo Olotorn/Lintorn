@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import re
+import subprocess
 import sys
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -24,6 +25,11 @@ def indexer_fichiers() -> set[str]:
     return noms
 
 
+# Une adresse CERTAINE : `ssh://hote/x`, `git@hote:compte/projet.git`. Deux lettres
+# au moins avant `://` : une seule serait un disque de Windows.
+_RX_ADRESSE = re.compile(r"[A-Za-z][\w+.-]+://|[\w.-]+@[\w.-]+:")
+
+
 def est_un_chemin(token: str) -> bool:
     """Trie les `backticks` : garde ce qui ressemble à un fichier, jette le code.
 
@@ -38,6 +44,8 @@ def est_un_chemin(token: str) -> bool:
         return False
     # Routes d'API (`/api/archives/`), URL, chemins tronqués (`.../debloquer`)
     if token.startswith(("/", "http", "@", "-", ".venv")) or "..." in token:
+        return False
+    if _RX_ADRESSE.match(token):
         return False
     # Une extension citée seule (« en `.tsx` obligatoirement ») n'est pas un fichier
     if token.startswith(".") and "/" not in token:
@@ -79,6 +87,66 @@ def existe(token: str, index_noms: set[str], depuis: Path | None = None) -> bool
         elif candidat in index_noms:
             return True
     return _sortie_de_lintorn(token)
+
+
+# Une adresse SANS schéma : `docker.io/library/postgres:17`, `localhost:8000/admin`.
+# En minuscules seulement : `Acme.Net/` est un dossier C# ordinaire.
+_RX_HOTE = re.compile(r"(?:localhost|(?:\d{1,3}\.){3}\d{1,3}"
+                      r"|(?:[a-z0-9-]+\.)+(?:com|org|net|io|dev|fr|eu))(?::\d+)?")
+
+
+def ressemble_a_une_adresse(token: str, depuis: Path | None = None) -> bool:
+    """Ce chemin absent commence-t-il par un nom de site ?
+
+    ⚠️ Une SUPPOSITION : un dossier peut s'appeler `site.com/`. S'il est là,
+    c'est de lui qu'on parle, et le fichier qui y manque est un chemin mort.
+    Sinon, l'appelant NOMME l'adresse dans le rapport, il ne l'efface pas.
+    """
+    hote, barre, _ = token.partition("/")
+    return bool(barre and _RX_HOTE.fullmatch(hote)) and not any(
+        (racine / hote).is_dir() for racine in _racines(depuis))
+
+
+# `~/admin/logs`, `C:\outils\x.py` : la machine du lecteur, ou un serveur.
+_RX_HORS_DU_DEPOT = re.compile(r"[~/]|[A-Za-z]:[\\/]")
+
+
+def hors_du_depot(token: str) -> bool:
+    """Ce chemin désigne-t-il un endroit où ce dépôt ne peut pas être ?"""
+    return bool(_RX_HORS_DU_DEPOT.match(token))
+
+
+# `git@hote:compte/projet.git`, `https://hote/compte/projet` : ce qui suit l'hôte.
+# Deux signes au moins avant `:`, un seul serait un disque de Windows.
+_RX_DEPOT_DISTANT = re.compile(r"(?:[\w+.-]+://[^/]+/|[^/:]{2,}:)(.+?)(?:\.git)?/?")
+
+
+class Distants(NamedTuple):
+    """Ce que git connaît d'ailleurs : `origin`, `origin/main`, `compte/projet`."""
+    noms: set[str]
+    branches: set[str]
+    depots: set[str]
+
+
+def distants_connus() -> Distants:
+    """Demandé à git, sans réseau : ce qu'il a vu au dernier `git fetch`.
+
+    ⚠️ Les branches LOCALES n'y sont pas : `docs/api` peut être une branche ET
+    un dossier supprimé, et la première ferait passer le second pour présent.
+    """
+    if not config.SOUS_GIT:
+        return Distants(set(), set(), set())
+    try:
+        # `-v` : « origin<TAB>adresse (fetch) », une ligne par sens.
+        distants = config.git("remote", "-v")
+        branches = config.git("for-each-ref", "--format=%(refname)", "refs/remotes")
+    except (OSError, subprocess.SubprocessError):
+        return Distants(set(), set(), set())
+    lignes = [ligne.split() for ligne in distants.stdout.splitlines() if ligne.strip()]
+    depots = (_RX_DEPOT_DISTANT.fullmatch(ligne[1]) for ligne in lignes if len(ligne) > 1)
+    return Distants({ligne[0] for ligne in lignes},
+                    {ligne.removeprefix("refs/remotes/") for ligne in branches.stdout.split()},
+                    {depot[1] for depot in depots if depot})
 
 
 # `noyau.lancer()`, `_fiches_memoire()` : une fonction citée sous sa forme d'appel.

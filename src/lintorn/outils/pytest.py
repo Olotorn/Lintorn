@@ -49,6 +49,7 @@ def commande() -> dict:
         "codes_alerte": (0, 1, 2, 4, 5),
         "traduction": "pytest",
         "lent": False,
+        "par_bloc": config.PROJET.get("controles", {}).get("tests_par_bloc") is True,
         # Effacé AVANT le lancement : un pytest qui plante sans écrire son bilan
         # ferait lire celui de la fois d'avant — un vert d'hier pour aujourd'hui.
         "produit": [_rapport()],
@@ -74,16 +75,44 @@ def _bilan() -> dict[str, int] | None:
     return bilan
 
 
-def _en_echec() -> list[str]:
+def _en_echec() -> list[tuple[str, list[str]]]:
+    """(le test, ses messages d'erreur) : un test peut échouer PUIS rater son nettoyage."""
     try:
         racine = ET.parse(_rapport()).getroot()
     except (OSError, ET.ParseError):
         return []
-    noms = []
+    echecs = []
     for cas in racine.iter("testcase"):
-        if cas.find("failure") is not None or cas.find("error") is not None:
-            noms.append(f"{cas.get('classname', '')}::{cas.get('name', '')}".strip(":"))
-    return noms
+        messages = [souci.get("message", "") for souci in (*cas.findall("failure"),
+                                                           *cas.findall("error"))]
+        if messages:
+            echecs.append((f"{cas.get('classname', '')}::{cas.get('name', '')}".strip(":"), messages))
+    return echecs
+
+
+# PostgreSQL quand AUCUN serveur ne répond : éteint, ou un nom d'hôte inconnu.
+_RX_BASE_INJOIGNABLE = re.compile(
+    r'connection to server (?:at|on socket) "[^"]*"(?: \([^)]*\))?(?:, port (?P<port>\d+))? failed: '
+    r"(?:Connection refused|No such file or directory)"
+    r"|failed to resolve host '|could not translate host name \"")
+
+
+def _base_injoignable(echecs: list[tuple[str, list[str]]]) -> str | None:
+    """« (port 5433) », ou « » sans port, si TOUS les échecs viennent d'une base éteinte.
+
+    ⚠️ Tous, sans exception : un seul échec d'une autre nature serait noyé sous
+    une cause qui n'est pas la sienne. Et `FATAL:` veut dire que la base a
+    RÉPONDU (mot de passe refusé, base inconnue) : la rallumer n'y ferait rien.
+    """
+    ports = set()
+    for message in (message for _, messages in echecs for message in messages):
+        trouve = _RX_BASE_INJOIGNABLE.search(message)
+        if not trouve or "FATAL:" in message:
+            return None
+        ports.add(trouve["port"])
+    if not ports:
+        return None
+    return f" (port {ports.pop()})" if len(ports) == 1 and None not in ports else ""
 
 
 # La ligne de bilan, quand le rapport JUnit manque (`-p no:junitxml`) :
@@ -149,7 +178,8 @@ def traduire(resultat: base.Resultat) -> base.Resultat:
         return base.Resultat(titre, "OK", f"{lances} test(s) passe(s){ignores}",
                              resultat.detail, bloquant, code_sortie=code)
 
-    noms = _en_echec()
+    echecs = _en_echec()
+    noms = [nom for nom, _ in echecs]
     liste = "\n".join(f"- `{commun.cellule(nom, 200)}`" for nom in noms[:50])
     reste = f"\n- ... et {len(noms) - 50} autre(s)" if len(noms) > 50 else ""
     if code == 2:
@@ -158,7 +188,23 @@ def traduire(resultat: base.Resultat) -> base.Resultat:
         resume = f"{bilan['errors']} fichier(s) de test ne s'importent pas - les tests n'ont pas tourne"
     else:
         resume = f"{bilan['failures'] + bilan['errors']} test(s) en echec sur {lances}"
+    detail = resultat.detail
+    port = _base_injoignable(echecs) if code == 1 else None
+    if port is not None:
+        # Toujours une ALERTE : ces tests n'ont rien vérifié. La sortie de pytest
+        # redit la même erreur à chaque test, un seul message suffit.
+        resume = f"base de donnees injoignable{port} - c'est la cause des {resume}"
+        message = echecs[0][1][0]
+        cloture = base.cloture_pour(message)
+        detail = (f"**La base de données ne répond pas{port}.** Tous les échecs ont cette cause : "
+                  "ces tests n'ont rien vérifié. Démarre la base (ou vérifie son adresse dans tes "
+                  f"réglages), puis relance Lintorn.\n\n{cloture}\n{message}\n{cloture}\n\n"
+                  f"**Tests en échec :**\n\n{liste}{reste}")
+    elif noms:
+        # La liste est du Markdown, la sortie de pytest non : hors d'un bloc,
+        # ses `**kwargs` passaient en gras et ses lignes en paragraphes.
+        cloture = base.cloture_pour(detail)
+        detail = f"**Tests en échec :**\n\n{liste}{reste}\n\n{cloture}\n{detail}\n{cloture}"
     return base.Resultat(
-        titre, "ALERTE", resume,
-        (f"**Tests en échec :**\n\n{liste}{reste}\n\n" if noms else "") + resultat.detail,
+        titre, "ALERTE", resume, detail,
         bloquant, detail_markdown=bool(noms), code_sortie=code, dossier=resultat.dossier)

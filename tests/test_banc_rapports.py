@@ -127,7 +127,12 @@ def test_d1_une_coupe_dans_un_bloc_de_code_le_referme(tmp_path, monkeypatch):
     fiche = _fiche_html(page, "Maison")
     annonce = re.search(r"<p><em>… \d+ ligne\(s\)", fiche)
     assert annonce, "l'annonce doit etre du texte, hors du bloc de code"
-    assert fiche.rindex("</pre>") < annonce.start()
+    avant = fiche[:annonce.start()]
+    assert avant.count("<pre>") == avant.count("</pre>"), "l'annonce est dans le bloc"
+    # La fin du bloc reste montrée, dans un bloc rouvert après l'annonce.
+    for rendu in (section, fiche):
+        assert "ligne de code 399" in rendu and "Conseil final." in rendu
+    assert fiche[annonce.start():].index("<pre>") < fiche.index("ligne de code 399")
 
 
 def test_d1_une_ligne_geante_est_coupee_quand_meme(tmp_path, monkeypatch):
@@ -477,6 +482,43 @@ def test_d6_pip_audit_illisible_en_code_0_n_est_pas_un_vert(tmp_path, monkeypatc
     assert pip.statut == "INDISPONIBLE"
 
 
+def _faille_pip(nom, *corrige_en):
+    return {"name": nom, "version": "1.0", "vulns": [{"id": f"PYSEC-{nom}", "fix_versions": [*corrige_en]}]}
+
+
+@_SANS_SH
+def test_une_faille_sans_correctif_ne_conseille_pas_d_installer(tmp_path, monkeypatch):
+    """`lintorn pip-audit --appliquer` était conseillé alors qu'il n'avait rien à installer."""
+    pip = _pip_audit(tmp_path, monkeypatch, json.dumps({"dependencies": [_faille_pip("a")]}), 1)
+
+    assert pip.statut == "ALERTE"
+    assert pip.resume == "1 paquet(s) vulnerable(s), aucun correctif publie"
+    assert "--appliquer" not in pip.detail and "Rien à installer" in pip.detail
+
+
+@_SANS_SH
+def test_un_seul_correctif_suffit_a_garder_le_conseil(tmp_path, monkeypatch):
+    sortie = json.dumps({"dependencies": [_faille_pip("a"), _faille_pip("b", "2.0")]})
+
+    pip = _pip_audit(tmp_path, monkeypatch, sortie, 1)
+
+    assert pip.resume == "2 paquet(s) vulnerable(s)"
+    assert "--appliquer" in pip.detail and "Rien à installer" not in pip.detail
+
+
+@_SANS_SH
+@pytest.mark.parametrize(("correctif", "conseille"), [(False, False), (True, True)])
+def test_npm_ne_conseille_audit_fix_que_s_il_peut_corriger(tmp_path, monkeypatch, correctif, conseille):
+    sortie = json.dumps({"vulnerabilities": {"a": {"severity": "high", "range": "*", "via": [],
+                                                   "fixAvailable": correctif}}})
+
+    npm = _npm(tmp_path, monkeypatch, sortie, 1)
+
+    assert npm.statut == "ALERTE"
+    assert ("npm audit fix" in npm.detail) is conseille
+    assert ("aucun correctif publie" in npm.resume) is not conseille
+
+
 def _source_osv(chemin, nombre, vulnerable=False):
     paquets = [{"package": {"name": f"p{n}", "version": "1.0", "ecosystem": "Packagist"}}
                for n in range(nombre)]
@@ -493,6 +535,19 @@ def _osv(tmp_path, monkeypatch, sortie, code, attendus=()):
     commande = lintorn.outils.osv.commande({"PHP": [tmp_path / "composer.lock"]})
     assert "--all-packages" in commande["cmd"], "sans lui, un vert ne dit rien de ce qu'il a lu"
     return _par_le_circuit(monkeypatch, {**commande, "cmd": _faux_outil(tmp_path, sortie, code)})
+
+
+@_SANS_SH
+def test_osv_ne_conseille_de_monter_que_s_il_existe_une_version_corrigee(tmp_path, monkeypatch):
+    sans = json.dumps({"results": [_source_osv(tmp_path / "composer.lock", 3, vulnerable=True)]})
+
+    osv = _osv(tmp_path, monkeypatch, sans, 1)
+    assert osv.statut == "ALERTE"
+    assert osv.resume.endswith(", aucun correctif publie") and "Corriger :" not in osv.detail
+    assert "aucune pour l'instant" in osv.detail
+
+    osv = _osv(tmp_path, monkeypatch, _osv_bavard(1), 1)
+    assert "aucun correctif" not in osv.resume and "Corriger :" in osv.detail
 
 
 @_SANS_SH

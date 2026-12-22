@@ -23,7 +23,7 @@ import re
 from datetime import datetime
 
 from .. import __version__, config
-from ..base import Resultat, detail_du_rapport
+from ..base import Resultat, detail_du_rapport, ferme_le_bloc
 
 # Le mot affiché dans la pastille, et la couleur qui va avec. ⚠️ Le MOT est
 # obligatoire : une page qui ne distingue ses états que par la couleur ne dit
@@ -175,8 +175,9 @@ def _rendre(markdown: str) -> str:
 
         if nu.startswith("```"):
             fermer_liste()
+            ouverture = nu[:len(nu) - len(nu.lstrip("`"))]
             fin = numero + 1
-            while fin < len(lignes) and not lignes[fin].strip().startswith("```"):
+            while fin < len(lignes) and not ferme_le_bloc(lignes[fin], ouverture):
                 fin += 1
             rendu.append("<pre><code>"
                          + _echapper("\n".join(lignes[numero + 1:fin])) + "</code></pre>")
@@ -272,7 +273,7 @@ def _ce_que_fait_le_push(resultats: list[Resultat]) -> str:
 
 
 def page(resultats: list[Resultat], moment: datetime | None = None,
-         hook: bool = False) -> str:
+         hook: bool = False, doc: bool = False) -> str:
     """La page complète, autonome : ni police ni feuille de style à charger.
 
     `moment` : celui du rapport Markdown écrit dans le même passage. Deux
@@ -283,6 +284,9 @@ def page(resultats: list[Resultat], moment: datetime | None = None,
     if bloquants:
         verdict = (f'<p class="verdict alerte">{len(bloquants)} contrôle(s) bloquant(s) '
                    f"en alerte{_ce_que_fait_le_push(resultats)}</p>")
+    elif doc:
+        verdict = ('<p class="verdict ok">Rien de bloquant dans la documentation. '
+                   "Le reste du projet n'a pas été vérifié ici.</p>")
     else:
         verdict = ('<p class="verdict ok">Aucun contrôle bloquant en alerte. '
                    "Ce qui suit informe ; rien n'empêche de pousser.</p>")
@@ -299,8 +303,8 @@ def page(resultats: list[Resultat], moment: datetime | None = None,
         resume=resume,
         verdict=verdict,
         fiches="\n".join(_fiche(resultat) for resultat in resultats),
-        markdown=html.escape(config.rapport_du(hook).name),
-        quand="pendant un push" if hook else "hors push",
+        markdown=html.escape(config.rapport_du(hook, doc).name),
+        quand="pendant un push" if hook else "la documentation seulement" if doc else "hors push",
     )
 
 

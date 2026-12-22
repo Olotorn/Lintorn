@@ -15,15 +15,17 @@ import datetime
 from collections.abc import Callable
 from pathlib import Path
 
-from . import confiance, config, outils
+from . import bloc, confiance, config, outils
 from .base import Resultat, lancer, lire_etat
 from .controles.outillage import audit_complet, configuration, hook_git, python_projet
 from .controles.projet import (
     doc_vs_code,
     fraicheur_memoire,
     memoire_ia,
+    menage_memoire,
     regles_enoncees,
     regles_maison,
+    taille_ia,
 )
 
 CONTROLES_INTERNES = {
@@ -33,6 +35,8 @@ CONTROLES_INTERNES = {
     "doc_vs_code": doc_vs_code.controle_doc,
     "memoire_ia": memoire_ia.controle_memoire_ia,
     "fraicheur_memoire": fraicheur_memoire.controle_fraicheur_memoire,
+    "taille_ia": taille_ia.controle_taille_ia,
+    "menage_memoire": menage_memoire.controle_menage_memoire,
     "regles_maison": regles_maison.controle_regles_maison,
     "regles_declarees": regles_enoncees.controle_regles_declarees,
     "hook_git": hook_git.controle_hook_git,
@@ -119,9 +123,10 @@ def refus_sans_lancer(entree: dict, rapide: bool) -> Resultat | None:
             bloquant=False,
         )
     if _sans_le_python_du_projet(entree):
+        pourquoi = "venv du projet casse" if config.VENV_CASSE else "aucun venv du projet"
         return Resultat(
             entree["titre"], "INDISPONIBLE",
-            "non lance : aucun venv du projet - voir Python du projet (venv)",
+            f"non lance : {pourquoi} - voir Python du projet (venv)",
             bloquant=False,
         )
     if _executable_commite(entree):
@@ -147,12 +152,16 @@ def _rien(_nom: str) -> None:
     pass
 
 
-def executer(rapide: bool = False, etape: Callable[[str], None] = _rien) -> list[Resultat]:
+def executer(rapide: bool = False, etape: Callable[[str], None] = _rien,
+             par_bloc: bool = False) -> list[Resultat]:
     """Lance tout ce que config.py déclare, dans l'ordre — avec l'accord de l'utilisateur.
 
     Rien ne part avant la question : elle est posée UNE fois, pour tout ce qui
     est nouveau dans ce projet (voir `confiance`). `etape` reçoit le nom de ce
     qui va tourner, pour l'afficher (`rapport.attente`).
+
+    `par_bloc` : redire le vert d'un outil dont rien n'a changé au lieu de le
+    relancer (voir `bloc`). Faux par défaut : qui ne le demande pas relance tout.
     """
     resultats: list[Resultat] = []
     permises, motif = confiance.accordes(a_lancer(rapide))
@@ -175,6 +184,16 @@ def executer(rapide: bool = False, etape: Callable[[str], None] = _rien) -> list
                 bloquant=False, detail_markdown=True,
             ))
             continue
+        # Après l'accord, jamais avant : ce que l'utilisateur n'a pas permis
+        # n'a pas de vert à redire.
+        empreinte = bloc.empreinte(entree) if entree.get("par_bloc") else None
+        if par_bloc and entree.get("par_bloc"):
+            vert = bloc.deja_vert(entree, empreinte)
+            if vert is not None:
+                resultats.append(vert)
+                continue
+        if entree.get("par_bloc"):
+            bloc.oublier(entree)
         for fichier in entree.get("produit", ()):
             fichier.unlink(missing_ok=True)
         etape(entree["titre"])
@@ -187,6 +206,10 @@ def executer(rapide: bool = False, etape: Callable[[str], None] = _rien) -> list
         traducteur = outils.TRADUCTEURS.get(entree["traduction"])
         if traducteur and resultat.statut == "ALERTE":
             resultat = traducteur(resultat)
+        # Lu, il s'efface : le rapport JUnit de pytest garde la sortie des
+        # tests EN CLAIR, mot de passe compris, là où la fiche l'a masqué.
+        for fichier in entree.get("produit", ()):
+            fichier.unlink(missing_ok=True)
         # « outil introuvable : tsc » ne dit pas quoi faire. Le remède dépend du
         # projet (pnpm, yarn…) : c'est la détection qui le connaît, pas `lancer`.
         # Sans code de sortie : l'outil n'a pas démarré. Avec, il a tourné, et
@@ -194,6 +217,12 @@ def executer(rapide: bool = False, etape: Callable[[str], None] = _rien) -> list
         if (resultat.statut == "INDISPONIBLE" and resultat.code_sortie is None
                 and entree.get("remede")):
             resultat.resume += f" - {entree['remede']}"
+        if entree.get("par_bloc"):
+            pas_note = bloc.noter(entree, empreinte, resultat)
+            # Dit seulement là où le tri sert : un tri qui ne prend jamais
+            # passerait sinon pour une panne, ou pour un réglage oublié.
+            if pas_note and par_bloc:
+                resultat.resume += f" - {pas_note}"
         resultats.append(resultat)
 
     for nom, actif in config.CONTROLES_INTERNES.items():

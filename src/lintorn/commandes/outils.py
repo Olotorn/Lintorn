@@ -10,6 +10,7 @@ import tomllib
 from pathlib import Path
 
 from .. import base, chemins, confiance, config, noyau
+from ..controles.outillage import python_projet
 
 # ─────────────────────────────────────────────────────────────────────────────
 # ÉQUIPER LE PROJET — les outils et les audits que SON code appelle
@@ -112,8 +113,12 @@ def _outillage_du_projet() -> list[dict]:
                                 "https://google.github.io/osv-scanner/installation/"})
 
     actifs = config.PROJET.get("controles", {})
+    refus = {cle: note for cle, _, note in config.CONTROLES_COUPES}
     for outil in outils:
-        outil["actif"] = outil["cle"] is None or bool(actifs.get(outil["cle"]))
+        # Ceux qui tournent sans accord se coupent quand même : `ruff = false`.
+        cle = outil["cle"] or ("ruff" if outil["pip"] else "typescript")
+        outil["refus"] = refus.get(cle)     # la note de l'utilisateur, None s'il n'a rien coupé
+        outil["actif"] = outil["refus"] is None and (outil["cle"] is None or bool(actifs.get(cle)))
     return outils
 
 
@@ -121,8 +126,8 @@ _RX_ENTETE = re.compile(r"^\s*\[")          # toute table, `[[regles]]` compris
 _RX_TABLE = re.compile(r"^\s*\[\s*([^\[\]]+?)\s*\]\s*(#.*)?$")
 
 
-def _activer_dans(texte: str, table: str, cle: str) -> str:
-    """`texte` avec `cle = true` posé dans `[table]`.
+def _activer_dans(texte: str, table: str, cle: str, valeur: bool = True) -> str:
+    """`texte` avec `cle = true` (ou `valeur`) posé dans `[table]`.
 
     ⚠️ AUCUNE BIBLIOTHÈQUE TOML EN ÉCRITURE : zéro dépendance, et une
     re-sérialisation effacerait les commentaires qui expliquent chaque
@@ -134,6 +139,7 @@ def _activer_dans(texte: str, table: str, cle: str) -> str:
     # Un commentaire contenant l'un d'eux devenait deux lignes, dont la
     # seconde était du TOML actif — `failles = true` (réseau) posé sans
     # accord, dans un fichier qui reste valide pour `tomllib`.
+    dit = str(valeur).lower()
     lignes = texte.split("\n")
     if lignes and lignes[-1] == "":
         lignes.pop()
@@ -144,7 +150,7 @@ def _activer_dans(texte: str, table: str, cle: str) -> str:
             debut = numero
             break
     if debut is None:
-        return texte.rstrip("\n") + f"\n\n[{table}]\n{cle} = true\n"
+        return texte.rstrip("\n") + f"\n\n[{table}]\n{cle} = {dit}\n"
 
     fin = next((numero for numero in range(debut + 1, len(lignes))
                 if _RX_ENTETE.match(lignes[numero])), len(lignes))
@@ -152,10 +158,21 @@ def _activer_dans(texte: str, table: str, cle: str) -> str:
     for numero in range(debut + 1, fin):
         trouve = rx_cle.match(lignes[numero])
         if trouve:
-            lignes[numero] = f"{trouve.group(1)}true{trouve.group(2)}"
+            lignes[numero] = f"{trouve.group(1)}{dit}{trouve.group(2)}"
             return "\n".join(lignes) + "\n"
-    lignes.insert(debut + 1, f"{cle} = true")
+    lignes.insert(debut + 1, f"{cle} = {dit}")
     return "\n".join(lignes) + "\n"
+
+
+def fichier_de_config() -> tuple[Path, str] | None:
+    """(le fichier que Lintorn a LU, le préfixe de ses tables), ou None : rien à retoucher, et c'est dit."""
+    if "pyproject.toml" in config.FICHIERS_CONFIG_LUS:
+        return config.RACINE / "pyproject.toml", "tool.lintorn."
+    fichier = config.DOSSIER_LINTORN / "config.toml"
+    if not fichier.is_file():
+        print("\nPas encore de configuration : lance `lintorn init`, puis reviens ici.")
+        return None
+    return fichier, ""
 
 
 def _activer(cles: list[str]) -> str | None:
@@ -163,13 +180,10 @@ def _activer(cles: list[str]) -> str | None:
 
     Rend le fichier écrit, ou None — la raison est alors affichée ici.
     """
-    if "pyproject.toml" in config.FICHIERS_CONFIG_LUS:
-        fichier, table = config.RACINE / "pyproject.toml", "tool.lintorn.controles"
-    else:
-        fichier, table = config.DOSSIER_LINTORN / "config.toml", "controles"
-        if not fichier.is_file():
-            print("\nPas encore de configuration : lance `lintorn init`, puis reviens ici.")
-            return None
+    lieu = fichier_de_config()
+    if lieu is None:
+        return None
+    fichier, table = lieu[0], f"{lieu[1]}controles"
     try:
         texte = fichier.read_text(encoding="utf-8")
     except OSError as erreur:
@@ -223,6 +237,15 @@ def _installer_pip(a_installer: list[dict], sans_demander: bool) -> bool:
     On installe donc là où ça compte, et jamais sans demander : ajouter des
     paquets au venv de quelqu'un est une modification de son environnement.
     """
+    if config.VENV_PROJET is None and config.VENV_CASSE:
+        # Tenter pip menait dans une impasse : « ECHEC ruff, No module named pip ».
+        print(f"\n{python_projet.dire_le_casse(config.VENV_CASSE)}")
+        print("Rien ne peut y etre installe tant qu'il n'est pas reconstruit :\n")
+        for commande in python_projet.reconstruire(config.VENV_CASSE):
+            print(f"    {commande}")
+        print("\nLe venv est vide puis reinstalle, ton code n'est pas touche. S'il vient d'un")
+        print("conteneur, ne le reconstruis pas ici : lance Lintorn dans le conteneur.")
+        return False
     if config.VENV_PROJET is None:
         print("\nAucun venv de projet : Lintorn refuse d'installer dans le python courant.")
         print("Cree un venv dans le projet (ou declare le tien : `venv = ...` dans la")
@@ -294,14 +317,21 @@ def installer_outils(sans_demander: bool = False) -> int:
         return 0
 
     print("Ce qui s'applique a ce projet :\n")
+    large = max(len(outil["nom"]) for outil in outils)
     for outil in outils:
-        etat = ("MANQUANT" if not outil["present"]
+        # « MANQUANT » serait faux : l'outil est peut-être là, sous l'ancien Python.
+        casse = outil["pip"] and config.VENV_PROJET is None and config.VENV_CASSE
+        etat = ("venv casse" if casse
+                else "MANQUANT" if not outil["present"]
                 else "fourni" if outil["fourni"] else "installe")
-        if outil["cle"] is None:
+        if outil["refus"] is not None:
+            activation = "coupe par toi"
+            etat = "absent" if etat == "MANQUANT" else etat     # rien ne manque à qui n'en veut pas
+        elif outil["cle"] is None:
             activation = "toujours actif"
         else:
             activation = "actif" if outil["actif"] else f"inactif ({outil['cle']})"
-        print(f"    {outil['ecosysteme']:<7} {outil['nom']:<17} {etat:<9} "
+        print(f"    {outil['ecosysteme']:<7} {outil['nom']:<{large}} {etat:<10} "
               f"{activation:<26} {outil['role']}")
 
     front = config.FRONTEND
@@ -318,11 +348,12 @@ def installer_outils(sans_demander: bool = False) -> int:
             print("    le verrou. Ses failles relevent d'osv-scanner (failles_osv).")
 
     en_ordre = True
-    a_installer = [outil for outil in outils if not outil["present"] and outil["pip"]]
+    voulus = [outil for outil in outils if outil["refus"] is None]
+    a_installer = [outil for outil in voulus if not outil["present"] and outil["pip"]]
     if a_installer:
         en_ordre = _installer_pip(a_installer, sans_demander)
 
-    for outil in outils:
+    for outil in voulus:
         if not outil["present"] and outil["sinon"]:
             en_ordre = False
             print(f"\n{outil['nom']} : absent, et Lintorn ne l'installe pas lui-meme.")
@@ -330,8 +361,18 @@ def installer_outils(sans_demander: bool = False) -> int:
 
     # On ne propose d'activer que ce qui peut TOURNER : un contrôle activé sur
     # un outil absent passerait directement en « INDISPONIBLE ».
-    proposables = [outil for outil in outils
+    proposables = [outil for outil in voulus
                    if outil["cle"] and not outil["actif"] and outil["present"]]
+    #
+    # Ni ce que l'utilisateur a coupé exprès : un « o » donné sans relire
+    # rallumait un contrôle qu'il avait écarté, note à l'appui.
+    coupes = [outil for outil in outils if outil["refus"] is not None]
+    if coupes:
+        print("\nCoupe par toi dans ta config, donc pas propose :")
+        for outil in coupes:
+            note = base.sans_controle(outil["refus"])
+            print(f"    {outil['nom']}" + (f" : {note}" if note else ""))
+        print("Pour en rallumer un, mets `true` sur sa ligne.")
     acceptees = [outil["cle"] for outil in proposables
                  if _oui(f"\nActiver {outil['nom']} ({outil['role']}) ? [o/N] ")]
     if acceptees:
@@ -340,7 +381,8 @@ def installer_outils(sans_demander: bool = False) -> int:
             return 1
         print(f"\nActive dans {ecrit} : {', '.join(acceptees)}")
     elif not proposables and en_ordre:
-        print("\nTout ce qui s'applique ici est installe et actif. Rien a faire.")
+        print("\nLe reste est installe et actif. Rien a faire." if coupes
+              else "\nTout ce qui s'applique ici est installe et actif. Rien a faire.")
 
     # Activer ne lance rien : sans la commande à taper, on croyait que Lintorn
     # ne savait lancer que pip-audit, la seule à porter un nom d'outil.

@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from .. import __version__, chemins, config, noyau
+from .. import __version__, bloc, chemins, config, noyau
 from ..base import MARQUEUR, Resultat
 from ..controles import outillage
 from ..controles.outillage import configuration
@@ -48,12 +48,13 @@ def outils_muets(resultats: list[Resultat]) -> list[Resultat]:
     des outils absents. Mais la conclusion n'a plus le droit de dire « tous
     les controles sont au vert » par-dessus : OSV tombé sur un délai réseau
     la laissait l'affirmer, la veille de trois failles critiques. Ce que
-    `--rapide` saute exprès n'en fait pas partie.
+    `--rapide` saute exprès n'en fait pas partie, ni un vert redit par le tri
+    par bloc : `afficher` le nomme à part.
     """
     outils = {entree["titre"] for entree in config.COMMANDES}
     return [r for r in resultats
             if r.statut == "INDISPONIBLE" and r.titre in outils
-            and not r.resume.startswith(noyau.NON_EXECUTE_RAPIDE)]
+            and not r.resume.startswith((noyau.NON_EXECUTE_RAPIDE, bloc.NON_RELANCE))]
 
 
 # Pour le hook seulement : rien ne bloque, mais ce push n'a pas été vérifié en
@@ -98,7 +99,7 @@ def lacunes_du_push(resultats: list[Resultat]) -> list[str]:
 
 
 def afficher(resultats: list[Resultat], rapport_ecrit: bool, manque_config: bool,
-             hook: bool = False) -> int:
+             hook: bool = False, doc: bool = False) -> int:
     """Imprime le verdict dans le terminal. Rend le code de sortie de Lintorn."""
     echecs = [r for r in resultats if r.en_echec]
     # ⚠️ Sur un projet sans config, les messages renvoyaient vers
@@ -124,8 +125,10 @@ def afficher(resultats: list[Resultat], rapport_ecrit: bool, manque_config: bool
     if rapport_ecrit:
         # `_relatif` et pas `relative_to` : une sortie rangee ailleurs que sous
         # la racine leve, et faisait tomber Lintorn APRES tous les controles.
-        rapport = config.rapport_du(hook)
-        print(f"\n{'Le rapport de ce push' if hook else 'Le rapport de Lintorn'} : "
+        rapport = config.rapport_du(hook, doc)
+        nom = ("Le rapport de ce push" if hook else
+               "Le rapport de la documentation" if doc else "Le rapport de Lintorn")
+        print(f"\n{nom} : "
               f"{chemins.relatif(rapport)}"
               + (f"  -  la meme chose en page web : "
                  f"{chemins.relatif(rapport.with_suffix('.html'))}"
@@ -162,7 +165,8 @@ def afficher(resultats: list[Resultat], rapport_ecrit: bool, manque_config: bool
         and r.titre not in outillage.TITRES_OUTILLAGE
         and r.titre not in (focus.TITRE_ECART, focus.TITRE_LISTE)
     ]
-    if not a_tourne:
+    non_relances = [r for r in resultats if r.resume.startswith(bloc.NON_RELANCE)]
+    if not a_tourne and not non_relances:
         print("AUCUN controle n'a pu tourner sur ce projet.")
         print("Ce n'est PAS un feu vert : Lintorn n'a rien verifie du tout.")
         print("    lintorn init               # lui dire quoi surveiller ici")
@@ -173,14 +177,19 @@ def afficher(resultats: list[Resultat], rapport_ecrit: bool, manque_config: bool
     muets = outils_muets(resultats)
     if signaler_non_bloquants(resultats):
         print("Aucun ne bloque le push. Le rapport dit ce que chacun a trouve.")
-    elif muets:
+    elif muets or non_relances:
         print("Rien a signaler sur ce qui a tourne.")
+    elif doc:
+        print("Rien a signaler dans la documentation. Le reste du projet n'est pas verifie ici.")
     else:
         print("Lintorn n'a rien a signaler : tous les controles bloquants sont au vert.")
     if not hook:
         if muets:
             print(f"{len(muets)} outil(s) n'ont rien verifie : "
                   + ", ".join(r.titre for r in muets))
+        if non_relances:
+            print(f"{len(non_relances)} outil(s) pas relance(s), rien n'a change depuis leur vert : "
+                  + ", ".join(r.titre for r in non_relances) + ". Le push, lui, les relance.")
         return 0
     lacunes = lacunes_du_push(resultats)
     if not lacunes:

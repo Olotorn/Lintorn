@@ -60,7 +60,7 @@ def _gravite_cvss(score) -> str:
 
 
 def _corrige_en(failles: list, ids: list, paquet: dict) -> str:
-    """Les versions qui corrigent ces failles POUR ce paquet, lues dans OSV.
+    """Les versions qui corrigent ces failles POUR ce paquet, lues dans OSV. Vide : aucune.
 
     Les plages `GIT` sont ignorées : elles donnent un commit, pas une version
     qu'on pourrait demander à son gestionnaire de paquets.
@@ -83,10 +83,11 @@ def _corrige_en(failles: list, ids: list, paquet: dict) -> str:
                     version = commun.table(evenement).get("fixed")
                     if isinstance(version, str) and version and version not in versions:
                         versions.append(version)
-    return commun.cellule(", ".join(versions), 80) or "aucune pour l'instant"
+    return commun.cellule(", ".join(versions), 80)
 
 
 _LIGNES_OSV_MAX = 60
+_SANS_VERSION = "aucune pour l'instant"
 
 
 def _fichier_depuis_la_racine(chemin: str) -> str:
@@ -189,6 +190,7 @@ def traduire(resultat: base.Resultat) -> base.Resultat:
     lignes: list[tuple[int, str, str]] = []
     paquets: set[tuple] = set()
     lus: dict[str, int] = {}             # {verrou : paquets lus dedans}
+    corrigeable = False
     for source in sources:
         source = commun.table(source)
         ou = _fichier_depuis_la_racine(str(commun.table(source.get("source")).get("path", "")))
@@ -210,12 +212,14 @@ def traduire(resultat: base.Resultat) -> base.Resultat:
                 paquets.add((ecosysteme, nom, version))
                 resume = next((commun.cellule(faille.get("summary") or "", 140) for faille in failles
                                if faille.get("id") == ids[0]), "")
+                corrige = _corrige_en(failles, ids, paquet)
+                corrigeable = corrigeable or bool(corrige)
                 lignes.append((rang[gravite], nom,
                     f"| `{nom}` {version} ({ecosysteme or '?'}) | `{commun.cellule(ou, 120)}` "
                     f"| {traductions.GRAVITES[gravite]} "
                     f"({commun.cellule(groupe.get('max_severity') or '?', 10)}) "
                     f"| {commun.lien_web(ids[0], 'https://osv.dev/vulnerability/' + ids[0])} {resume} "
-                    f"| {_corrige_en(failles, ids, paquet)} |"))
+                    f"| {corrige or _SANS_VERSION} |"))
 
     lecture, non_lus = _verrous_lus_par_osv(lus)
     if not lignes:
@@ -237,14 +241,16 @@ def traduire(resultat: base.Resultat) -> base.Resultat:
         tableau.append(f"\n*… et {len(lignes) - _LIGNES_OSV_MAX} autre(s).*")
     tableau += [
         "",
-        "Corriger : monter chaque paquet à une version « Corrigé en » avec l'outil "
-        "de son écosystème (`cargo update`, `go get`, `composer update`…), puis "
-        "relancer les tests. OSV-Scanner lit aussi les verrous npm et Python : une "
+        ("Corriger : monter chaque paquet à une version « Corrigé en » avec l'outil "
+         "de son écosystème (`cargo update`, `go get`, `composer update`…), puis "
+         "relancer les tests." if corrigeable else commun.RIEN_A_INSTALLER)
+        + " OSV-Scanner lit aussi les verrous npm et Python : une "
         "faille déjà signalée par npm audit ou pip-audit peut réapparaître ici.",
     ]
     detail_gravites = ", ".join(f"{traductions.GRAVITES[gravite]} : {nombre}"
                                 for gravite, nombre in compte.items() if nombre)
     resultat.detail = "\n".join(tableau)
-    resultat.resume = f"{len(lignes)} faille(s) dans {len(paquets)} paquet(s) - {detail_gravites}"
+    resultat.resume = (f"{len(lignes)} faille(s) dans {len(paquets)} paquet(s) - {detail_gravites}"
+                       + ("" if corrigeable else commun.AUCUN_CORRECTIF))
     resultat.detail_markdown = True
     return resultat

@@ -1,12 +1,16 @@
 """Ce que Lintorn montre : le focus d'un push, la console, la page HTML, la ligne qui tourne."""
 
 import ast
+import base64
 import io
+import json
 import os
 import re
 import subprocess
 import sys
+import textwrap
 import time
+import tracemalloc
 from pathlib import Path
 
 import pytest
@@ -189,6 +193,154 @@ def test_une_regle_qu_on_n_a_pas_su_situer_est_quand_meme_nommee():
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# La sortie de pytest dans les rapports : lisible, et sans mot de passe
+# ─────────────────────────────────────────────────────────────────────────────
+_MOT_DE_PASSE = "Base-Locale-42"
+
+
+def _pytest_et_ses_rapports(tmp_path, monkeypatch, source):
+    """(résultat, {nom: contenu} de tout ce qui est écrit dans `.lintorn/`), par le vrai circuit."""
+    (tmp_path / "test_base.py").write_text(source, encoding="utf-8")
+    dossier = tmp_path / ".lintorn"
+    monkeypatch.setattr(config, "RACINE", tmp_path)
+    monkeypatch.setattr(config, "SOUS_GIT", False)
+    monkeypatch.setattr(config, "DOSSIER_LINTORN", dossier)
+    monkeypatch.setattr(config, "ETAT", dossier / "etat.json")
+    monkeypatch.setattr(config, "RAPPORT", dossier / "rapport.md")
+    monkeypatch.setattr(config, "PY_RACINE", tmp_path)
+    monkeypatch.setattr(config, "PYTHON", sys.executable)
+    monkeypatch.setattr(config, "VENV_PROJET", tmp_path / ".venv")
+    monkeypatch.setattr(config, "CONTROLES_INTERNES", {})
+    monkeypatch.setattr(config, "COMMANDES", [lintorn.outils.pytest.commande()])
+
+    [resultat] = noyau.executer()
+    lintorn.rapport.markdown.ecrire_rapport([resultat])
+
+    return resultat, {fichier.name: fichier.read_text(encoding="utf-8")
+                      for fichier in dossier.rglob("*") if fichier.is_file()}
+
+
+def test_le_mot_de_passe_que_pytest_montre_ne_finit_dans_aucun_rapport(tmp_path, monkeypatch):
+    """La base ne répond pas : pytest montre les arguments de la connexion
+    (`conninfo = '... password=...'`, `kwargs = {'password': ...}`), et les
+    rapports les recopiaient en clair."""
+    resultat, ecrits = _pytest_et_ses_rapports(tmp_path, monkeypatch, (
+        "def connect(conninfo='', **kwargs):\n"
+        "    raise ConnectionError('la base ne repond pas')\n\n\n"
+        "def test_base():\n"
+        f"    connect('dbname=site user=site password={_MOT_DE_PASSE} host=127.0.0.1',\n"
+        f"            dbname='site', password='{_MOT_DE_PASSE}')\n"))
+
+    assert resultat.statut == "ALERTE"
+    assert "conninfo = " in resultat.detail, "pytest n'a pas montré les arguments : rien n'est prouvé"
+    assert {"rapport.md", "rapport.html"} <= set(ecrits)
+    for nom, contenu in ecrits.items():
+        assert _MOT_DE_PASSE not in contenu, f"{nom} montre le mot de passe"
+    assert f"password={base.MASQUE}" in ecrits["rapport.md"]
+    assert f"'password': '{base.MASQUE}'" in ecrits["rapport.md"]
+
+
+def test_la_sortie_de_pytest_reste_un_bloc_de_code_meme_coupee(tmp_path, monkeypatch):
+    """Avec la liste des tests en échec, le détail est du Markdown : la sortie
+    de pytest, hors d'un bloc, voyait ses `**kwargs` passer en gras et ses
+    lignes devenir des paragraphes. Coupée, elle garde son bilan, écrit en dernier."""
+    resultat, ecrits = _pytest_et_ses_rapports(tmp_path, monkeypatch, (
+        "def connect(*args, **kwargs):\n"
+        "    for rang in range(400):\n"
+        "        print(f'tentative {rang} : la base ne repond toujours pas')\n"
+        "    raise ConnectionError('la base ne repond pas')\n\n\n"
+        "def test_base():\n"
+        "    connect('site')\n"))
+    assert len(resultat.detail) > base.DETAIL_MAX, "le test doit forcer la coupe"
+    page, markdown = ecrits["rapport.html"], ecrits["rapport.md"]
+    fiche = page[page.index("<h2>Tests (pytest)</h2>"):]
+    section = markdown[markdown.index("Tests (pytest)"):]
+
+    assert "test_base" in fiche, "la liste des tests en échec a disparu"
+    assert "<strong>kwargs" not in fiche, "la sortie de pytest a été lue comme du Markdown"
+    avant_le_code = fiche[:fiche.index("def connect(*args, **kwargs):")]
+    assert avant_le_code.count("<pre>") == avant_le_code.count("</pre>") + 1, "hors d'un bloc"
+    for rendu in (section, fiche):
+        assert re.search(r"1 failed in [\d.]+s", rendu), "le bilan de pytest a disparu à la coupe"
+
+
+@pytest.mark.parametrize("sortie", [
+    f"DATABASE_URL=postgresql://site:{_MOT_DE_PASSE}@localhost:5432/site",
+    f"{{'default': {{'ENGINE': 'x', 'PASSWORD': '{_MOT_DE_PASSE}'}}}}",
+    f'    PASSWORD = "{_MOT_DE_PASSE}"',
+    f"PGPASSWORD={_MOT_DE_PASSE} psql -h 127.0.0.1",
+    f"mot_de_passe = '{_MOT_DE_PASSE}'",
+    f"https://jeton:{_MOT_DE_PASSE}@gitlab.com/groupe/depot.git",
+])
+def test_un_mot_de_passe_est_masque_a_la_fiche(sortie):
+    resultat = Resultat("Outil", "ALERTE", sortie, sortie)
+
+    assert _MOT_DE_PASSE not in resultat.resume + resultat.detail
+    assert base.MASQUE in resultat.detail
+
+
+def test_le_masque_garde_lisible_ce_que_lit_un_traducteur():
+    """npm, pip-audit et OSV écrivent du JSON, que leur traducteur relit dans le
+    détail ; pytest, une ligne de bilan. Le masque ne doit casser ni l'un ni l'autre."""
+    sortie = json.dumps({"password": _MOT_DE_PASSE, "note": f"password=\"{_MOT_DE_PASSE}\""})
+    rendu = Resultat("Outil", "ALERTE", "", sortie).detail
+
+    assert _MOT_DE_PASSE not in rendu
+    assert json.loads(rendu)["password"] == base.MASQUE
+    for intact in ("3 passed, 1 skipped in 0.12s",
+                   'S105 Possible hardcoded password assigned to: "password"',
+                   "token = Token(type='NAME')", "author = 'Olotorn'"):
+        assert Resultat("Outil", "ALERTE", "", intact).detail == intact
+
+
+# Une fausse clé, au format d'une vraie. L'en-tête est coupé en deux dans ce
+# fichier : entier, le détecteur de secrets de GitLab y verrait une fuite.
+_EN_TETE = "-----BEGIN OPENSSH " + "PRIVATE KEY-----"
+_CORPS = base64.b64encode(bytes(range(256)) * 12).decode()
+_CLE = "\n".join([_EN_TETE, *textwrap.wrap(_CORPS, 70), _EN_TETE.replace("BEGIN", "END"), ""])
+
+
+@pytest.mark.parametrize("sortie", [
+    _CLE,
+    f"kwargs = {{'pkey': {_CLE!r}}}",               # pytest montre l'argument
+    f"private_key = {_CLE!r}",                      # nommée, mais trop longue pour `_RX_SECRET`
+    _CLE.replace("\n", " "),                        # une variable de CI, sauts de ligne perdus
+    json.dumps({"cle": _CLE}).replace("/", "\\/"),  # un JSON qui échappe les /
+])
+def test_une_cle_privee_est_masquee_en_entier(sortie):
+    detail = Resultat("Outil", "ALERTE", "", sortie).detail
+
+    restes = [_CORPS[rang:rang + 16] for rang in range(0, len(_CORPS) - 16, 8)
+              if _CORPS[rang:rang + 16] in detail]
+    assert not restes, f"un morceau de la clé est resté : {restes[0]}"
+    assert base.MASQUE in detail
+    if sortie.startswith("{"):
+        assert base.MASQUE in json.loads(detail)["cle"]
+
+
+def test_le_masque_tombe_au_bon_endroit_apres_une_lettre_qui_s_allonge():
+    """En minuscules, `İ` devient deux lettres : la copie où l'on cherche doit
+    garder les rangs du texte, sinon le masque mord à côté de la valeur."""
+    sortie = f"Çà İ PGPASSWORD={_MOT_DE_PASSE} psql"
+
+    assert base.sans_secret(sortie) == f"Çà İ PGPASSWORD={base.MASQUE} psql"
+
+
+def test_le_masque_ne_garde_rien_en_memoire_sur_une_sortie_piegee():
+    """Une sortie faite de débuts de noms (« pwdpwd… ») : chacun est essayé,
+    sans que leur liste reste en mémoire. Elle pesait 35 fois la sortie."""
+    sortie = "pwd" * 700_000
+    tracemalloc.start()
+    try:
+        assert base.sans_secret(sortie) == sortie
+        _, pic = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert pic < 3 * len(sortie), f"{pic >> 20} Mo pour {len(sortie) >> 20} Mo de sortie"
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Ce qui s'imprime dans une console reste en ASCII
 # ─────────────────────────────────────────────────────────────────────────────
 def _litteraux(noeud):
@@ -346,24 +498,46 @@ def test_une_doc_qui_cite_les_rapports_ne_ment_pas_sur_un_clone_neuf(tmp_path, m
     assert "rapport_fantome.md" in resultat.detail
 
 
-@pytest.mark.parametrize("hook, nom, quand", [
-    (False, "rapport", "hors push"),
-    (True, "rapport-push", "pendant un push"),
-], ids=["commande", "push"])
+def test_lintorn_doc_n_ecrase_pas_le_rapport_complet(tmp_path):
+    """Un seul contrôle y remplaçait tout l'audit, et `lintorn rapport` ouvrait ce reste."""
+    (tmp_path / "app.py").write_text("x = 1\n", encoding="utf-8")
+    (tmp_path / "README.md").write_text("Voir `app.py`.\n", encoding="utf-8")
+
+    def tape(commande):
+        return subprocess.run([sys.executable, "-m", "lintorn", commande], cwd=tmp_path,
+                              capture_output=True, text=True, timeout=120, check=False,
+                              env={**os.environ, "LINTORN_RACINE": str(tmp_path)}).stdout
+    tape("rapide")
+    complet = (tmp_path / ".lintorn" / "rapport.md").read_text(encoding="utf-8")
+    sortie = tape("doc")
+
+    assert (tmp_path / ".lintorn" / "rapport.md").read_text(encoding="utf-8") == complet
+    assert "Le rapport de la documentation : .lintorn/rapport-doc.md" in sortie, sortie
+    assert "Le reste du projet n'est pas verifie" in sortie, "un seul controle n'est pas un vert complet"
+    de_la_doc = (tmp_path / ".lintorn" / "rapport-doc.md").read_text(encoding="utf-8")
+    assert "Doc vs code" in de_la_doc and "la documentation seulement" in de_la_doc
+
+
+@pytest.mark.parametrize("hook, doc, nom, quand", [
+    (False, False, "rapport", "hors push"),
+    (True, False, "rapport-push", "pendant un push"),
+    (False, True, "rapport-doc", "la documentation seulement"),
+    (True, True, "rapport-push", "pendant un push"),
+], ids=["commande", "push", "doc", "doc dans un hook"])
 def test_les_deux_rendus_portent_le_meme_moment_la_meme_version_et_d_ou_ils_viennent(
-        tmp_path, monkeypatch, hook, nom, quand):
+        tmp_path, monkeypatch, hook, doc, nom, quand):
     """Vu par le dev : un `rapport.md` neuf, une page de la veille, et rien
     pour dire qu'ils ne venaient ni du meme passage, ni du meme Lintorn."""
     monkeypatch.setattr(config, "RACINE", tmp_path)
     monkeypatch.setattr(config, "RAPPORT", tmp_path / ".lintorn" / "rapport.md")
 
     assert lintorn.rapport.markdown.ecrire_rapport(
-        [Resultat("Ruff", "OK", "rien a signaler")], hook=hook) is True
+        [Resultat("Ruff", "OK", "rien a signaler")], hook=hook, doc=doc) is True
 
     markdown = (tmp_path / ".lintorn" / f"{nom}.md").read_text(encoding="utf-8")
     page = (tmp_path / ".lintorn" / f"{nom}.html").read_text(encoding="utf-8")
     jour, heure, version, origine = re.search(
-        r"Généré le (\S+) (\S+) par `lintorn ([^`]+)`, \*\*([^*]+)\*\*", markdown).groups()
+        r"Généré le (\S+) (\S+) par `lintorn ([^`]+)`, [^*]*\*\*([^*]+)\*\*", markdown).groups()
     assert f"Généré le {jour} à {heure} par lintorn {version}, {quand}." in page
     assert version == __version__
     assert origine == quand
@@ -445,7 +619,8 @@ def test_une_regle_ne_se_trouve_pas_dans_sa_propre_definition(tmp_path, monkeypa
                                  "pyproject.toml": "interdit : 1"}, resultat.fichiers
 
 
-@pytest.mark.parametrize("sortie", ["rapport-push.md", "rapport-push.html"])
+@pytest.mark.parametrize("sortie", ["rapport-push.md", "rapport-push.html",
+                                    "rapport-doc.md", "rapport-doc.html"])
 def test_le_rapport_du_push_n_est_pas_lu_par_les_regles_maison(tmp_path, monkeypatch, sortie):
     """Il cite les fautes qu'il a trouvées : une règle qui le lisait les
     comptait une seconde fois, et une de plus à chaque push."""

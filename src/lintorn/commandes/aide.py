@@ -18,6 +18,7 @@ OU EN EST-ON (rien n'est lance ni modifie)
     lintorn status               le hook, l'accord, la config, ce qui est
                                  controle, les derniers rapports
     lintorn rapport              ouvre le dernier rapport dans le navigateur
+    lintorn rapport-doc          ouvre celui du dernier lintorn doc
     lintorn rapport-push         ouvre celui du dernier push
 
 MISE EN PLACE
@@ -39,6 +40,15 @@ MISE EN PLACE
     lintorn outils               regarde ce que contient le projet, installe
                                  les outils qui s'y appliquent et propose
                                  d'activer ses audits, un par un
+    lintorn bloc                 allume le tri par bloc : lintorn rapide ne
+                                 relance plus des tests dont rien n'a change
+                                 (le push, lui, relance toujours tout)
+    lintorn bloc --rm            l'eteint
+
+MEMOIRE IA
+    lintorn menage               note que ton assistant vient de relire et
+                                 nettoyer sa memoire : le rappel du menage
+                                 repart de zero (Lintorn ne sait pas le faire)
 
 SECURITE
     Les failles connues (pip-audit, npm audit, osv-scanner) sont cherchees
@@ -134,7 +144,8 @@ GUIDE = """
    .lintorn/regles.toml   tes regles maison. Ca vit, ca grossit.
 
    Et ce que Lintorn ecrit, a ne pas toucher :
-   .lintorn/rapport.md        ton dernier lancement (lintorn, lintorn rapide...)
+   .lintorn/rapport.md        ton dernier lancement (lintorn, lintorn rapide)
+   .lintorn/rapport-doc.md    ton dernier lintorn doc
    .lintorn/rapport-push.md   ton dernier push : il reste la jusqu'au suivant
 
 

@@ -55,11 +55,12 @@ def controle_configuration() -> Resultat:
     # « je n'ai rien ouvert ».
     resume = (f"{' + '.join(config.FICHIERS_CONFIG_LUS)} lu(s), "
               f"{len(config.REGLES_MAISON)} regle(s) maison chargee(s)")
-    if not config.CONTROLES_DISPONIBLES:
+    detail = "\n\n".join(filter(None, (_disponibles_md(), _coupes_md())))
+    if not detail:
         return Resultat(titre, "OK", resume, bloquant=False)
 
     return Resultat(
-        titre, "OK", resume + _combien_de_disponibles(), _disponibles_md(),
+        titre, "OK", resume + _combien_de_disponibles() + _combien_de_coupes(), detail,
         bloquant=False, detail_markdown=True, detail_meme_au_vert=True,
     )
 
@@ -69,6 +70,20 @@ def _combien_de_disponibles() -> str:
     if not config.CONTROLES_DISPONIBLES:
         return ""
     return f", {len(config.CONTROLES_DISPONIBLES)} controle(s) disponible(s) NON actives"
+
+
+def _combien_de_coupes() -> str:
+    return f", {len(config.CONTROLES_COUPES)} coupe(s) par toi" if config.CONTROLES_COUPES else ""
+
+
+def _coupes_md() -> str:
+    """Les contrôles coupés exprès : plus proposés, mais toujours nommés."""
+    if not config.CONTROLES_COUPES:
+        return ""
+    return ("Coupés par toi dans ta configuration, donc **ils ne tournent pas** et ne te "
+            "sont plus proposés. Pour en rallumer un, mets `true` sur sa ligne :\n\n"
+            + "\n".join(f"- `{cle}` — {titre_controle}" + (f" : {note}" if note else "")
+                        for cle, titre_controle, note in config.CONTROLES_COUPES))
 
 
 def _disponibles_md() -> str:

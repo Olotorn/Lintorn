@@ -8,7 +8,6 @@ que le code change et se recalcule en quelques secondes.
 
 from __future__ import annotations
 
-import re
 from datetime import datetime
 
 from .. import __version__, base, config
@@ -28,18 +27,8 @@ def _cellule_du_tableau(texte: str) -> str:
     return " ".join(str(texte).split()).replace("|", "\\|")
 
 
-def _cloture(texte: str) -> str:
-    """Une clôture de bloc plus longue que toute suite de backticks du texte.
-
-    Une sortie brute qui contient ``` fermait le bloc : la suite s'affichait
-    comme du Markdown — de quoi y glisser une fausse section.
-    """
-    plus_longue = max((len(suite) for suite in re.findall(r"`+", texte)), default=0)
-    return "`" * max(3, plus_longue + 1)
-
-
-def ecrire_rapport(resultats: list[Resultat], hook: bool = False) -> bool:
-    """Écrit le rapport, celui du push à part. Rend False, et le dit, s'il n'a pas pu l'être.
+def ecrire_rapport(resultats: list[Resultat], hook: bool = False, doc: bool = False) -> bool:
+    """Écrit le rapport, celui du push et celui de `lintorn doc` à part. Rend False, et le dit, s'il n'a pas pu l'être.
 
     Un dossier en lecture seule (CI, image montée) faisait planter Lintorn
     APRÈS que tous les contrôles avaient tourné : le verdict était perdu.
@@ -48,16 +37,21 @@ def ecrire_rapport(resultats: list[Resultat], hook: bool = False) -> bool:
     # millisecondes d'écart pouvaient tomber de part et d'autre d'une minute,
     # et le même audit semblait en être deux.
     moment = datetime.now()
-    rapport = config.rapport_du(hook)
+    rapport = config.rapport_du(hook, doc)
+    if hook:
+        origine = ("**pendant un push**. Tes commandes (`lintorn`, `lintorn rapide`…) écrivent "
+                   f"`{config.rapport_du(False).name}`.")
+    elif doc:
+        origine = ("`lintorn doc` : **la documentation seulement**. L'audit de tout le projet "
+                   f"écrit `{config.rapport_du(False).name}`.")
+    else:
+        origine = f"**hors push**. Le dernier push a le sien : `{config.rapport_du(True).name}`."
     lignes = [
         f"# Le rapport de Lintorn — {config.RACINE.name}",
         "",
         # La VERSION : un hook peut lancer un autre Lintorn que celui du
         # projet (celui du système, plus vieux). Sans elle, rien ne le montrait.
-        f"> Généré le {moment:%d/%m/%Y %H:%M} par `lintorn {__version__}`, "
-        + ("**pendant un push**. Tes commandes (`lintorn`, `lintorn rapide`…) écrivent "
-           f"`{config.rapport_du(False).name}`." if hook else
-           f"**hors push**. Le dernier push a le sien : `{config.rapport_du(True).name}`."),
+        f"> Généré le {moment:%d/%m/%Y %H:%M} par `lintorn {__version__}`, {origine}",
         "> **Fichier régénéré à chaque exécution : ne rien y écrire à la main.**",
         "",
         "| Contrôle | Statut | Résumé |",
@@ -77,7 +71,7 @@ def ecrire_rapport(resultats: list[Resultat], hook: bool = False) -> bool:
             # ``` , qui afficherait le code source des liens au lieu des liens.
             lignes.append(detail)
         else:
-            cloture = _cloture(detail)
+            cloture = base.cloture_pour(detail)
             lignes += [cloture, detail, cloture]
 
     try:
@@ -94,7 +88,7 @@ def ecrire_rapport(resultats: list[Resultat], hook: bool = False) -> bool:
     # l'un et pas l'autre).
     page = rapport.with_suffix(".html")
     try:
-        base.ecrire_sortie(page, html.page(resultats, moment, hook))
+        base.ecrire_sortie(page, html.page(resultats, moment, hook, doc))
     except OSError as erreur:
         # ⚠️ La page d'un audit PRÉCÉDENT, laissée à côté d'un rapport neuf,
         # le contredirait : deux verdicts pour un même projet. Si on ne peut

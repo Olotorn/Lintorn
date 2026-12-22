@@ -100,6 +100,9 @@ def maj_securite(appliquer: bool) -> int:
     if sans_correctif:
         print("\n/!\\ Faille SANS correctif publie : "
               + ", ".join(sans_correctif))
+    if not plan:
+        print("Rien a installer pour l'instant.")
+        return 0
 
     if not appliquer:
         print("\nSIMULATION : rien n'a ete touche. Pour appliquer :")
