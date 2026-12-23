@@ -112,6 +112,38 @@ def _sans_les_regles(texte: str) -> str:
     return "".join(lignes)
 
 
+def _compter(regle: dict, chemin: Path, texte: str) -> tuple[bool, int]:
+    """(la règle concerne-t-elle ce texte, combien de fautes) si `chemin` contenait `texte`."""
+    # Les fichiers qui peuvent porter des `[[regles]]`, à côté de regles.toml.
+    if chemin in (config.DOSSIER_LINTORN / "config.toml", config.RACINE / "pyproject.toml"):
+        texte = _sans_les_regles(texte)
+    # `si` absent → la règle vaut pour tout fichier lu. Présent, elle ne juge que
+    # ceux qui le contiennent : les autres ne sont pas « conformes », elle ne les
+    # concerne pas.
+    if regle["si"] is not None and not regle["si"].search(texte):
+        return False, 0
+    if regle["requis"]:
+        # Un manque ne se compte pas en occurrences : c'est présent ou absent.
+        # Un fichier fautif pèse 1.
+        return True, 0 if regle["motif"].search(texte) else 1
+    return True, len(regle["motif"].findall(texte))
+
+
+def compter_avant(regle: dict, fichier: str, texte: str | None) -> int:
+    """Les fautes que `fichier` portait déjà dans une version précédente.
+
+    0 au moindre doute (fichier absent, motif trop lent) : dans le doute, la
+    faute vient du push. L'inverse la ferait passer pour ancienne.
+    """
+    if texte is None:
+        return 0
+    try:
+        with _chrono(SECONDES_PAR_FICHIER):
+            return _compter(regle, config.RACINE / fichier, texte)[1]
+    except _MotifTropLent:
+        return 0
+
+
 class Jugement(NamedTuple):
     """Ce qu'UNE règle a trouvé : le même pour le contrôle et pour `lintorn regles --test`."""
     par_fichier: dict[str, int]   # {fichier: occurrences, ou 1 quand ce qu'elle exige y manque}
@@ -128,8 +160,6 @@ def juger(regle: dict, index: dict, illisibles: set[str], fichiers_lus: set[str]
     # Fichiers auxquels la règle s'APPLIQUE vraiment. Sans `si`, c'est
     # tous ceux qu'elle a lus ; avec, seulement ceux qui le contiennent.
     applicables = 0
-    # Les fichiers qui peuvent porter des `[[regles]]`, à côté de regles.toml.
-    porteurs = {config.DOSSIER_LINTORN / "config.toml", config.RACINE / "pyproject.toml"}
 
     # On rassemble d'abord, on filtre ensuite : `hors_gitignore` interroge
     # git UNE fois pour toute la liste, au lieu d'un processus par fichier.
@@ -158,8 +188,6 @@ def juger(regle: dict, index: dict, illisibles: set[str], fichiers_lus: set[str]
             illisibles.add(relatif)
             illisibles_ici += 1
             continue
-        if chemin in porteurs:
-            texte = _sans_les_regles(texte)
 
         # Compté ICI et pas sur `candidats` : un fichier écarté par
         # `exclure` ou par git n'a jamais été ouvert.
@@ -168,18 +196,7 @@ def juger(regle: dict, index: dict, illisibles: set[str], fichiers_lus: set[str]
 
         try:
             with _chrono(SECONDES_PAR_FICHIER):
-                # `si` absent → la règle vaut pour tout fichier lu. Présent,
-                # elle ne juge que ceux qui le contiennent : les autres ne
-                # sont pas « conformes », elle ne les concerne pas.
-                concerne = regle["si"] is None or bool(regle["si"].search(texte))
-                if not concerne:
-                    nb = 0
-                elif regle["requis"]:
-                    # Un manque ne se compte pas en occurrences : c'est
-                    # présent ou absent. Un fichier fautif pèse 1.
-                    nb = 0 if regle["motif"].search(texte) else 1
-                else:
-                    nb = len(regle["motif"].findall(texte))
+                concerne, nb = _compter(regle, chemin, texte)
         except _MotifTropLent:
             return Jugement(par_fichier, lus, applicables, illisibles_ici,
                             f"son motif ne rend pas la main sur `{relatif}` "
@@ -189,6 +206,10 @@ def juger(regle: dict, index: dict, illisibles: set[str], fichiers_lus: set[str]
         if nb:
             par_fichier[relatif] = nb
     return Jugement(par_fichier, lus, applicables, illisibles_ici, "")
+
+
+def dire(regle: dict, nb: int) -> str:
+    return f"{regle['nom']} (manque)" if regle["requis"] else f"{regle['nom']} : {nb}"
 
 
 def controle_regles_maison() -> Resultat:
@@ -222,7 +243,7 @@ def controle_regles_maison() -> Resultat:
     illisibles: set[str] = set()
     # {fichier: ce que chaque règle y a trouvé} — la liste COMPLÈTE, pour le
     # focus du push ; le détail, lui, ne montre que les huit pires.
-    en_defaut: dict[str, list[str]] = {}
+    en_defaut: dict[str, list[tuple[dict, int]]] = {}
     index: dict = {}
 
     for regle in config.REGLES_MAISON:
@@ -267,8 +288,7 @@ def controle_regles_maison() -> Resultat:
             infractions.append(f"{regle['nom']} : {total}")
             entete = f"{total} occurrence(s)"
         for fichier, nb in par_fichier.items():
-            en_defaut.setdefault(fichier, []).append(
-                f"{regle['nom']} (manque)" if regle["requis"] else f"{regle['nom']} : {nb}")
+            en_defaut.setdefault(fichier, []).append((regle, nb))
 
         lignes_detail += [
             "",
@@ -343,7 +363,8 @@ def controle_regles_maison() -> Resultat:
               - len(a_vide) - len(jamais_declenchees) - len(abandonnees))
     if jamais_declenchees:
         denominateur += f", {len(jamais_declenchees)} jamais declenchee(s)"
-    fichiers = {fichier: " ; ".join(trouve) for fichier, trouve in en_defaut.items()}
+    fichiers = {fichier: " ; ".join(dire(regle, nb) for regle, nb in trouve)
+                for fichier, trouve in en_defaut.items()}
     sans_verdict = []
     if a_vide:
         sans_verdict.append(f"{len(a_vide)} regle(s) n'ont lu AUCUN fichier")
@@ -380,4 +401,5 @@ def controle_regles_maison() -> Resultat:
         bloquant=bloquant_touche,
         detail_markdown=True,
         fichiers=fichiers,
+        comptes=en_defaut,
     )

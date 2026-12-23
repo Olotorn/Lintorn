@@ -10,6 +10,7 @@ from pathlib import Path
 from .. import config
 from ..base import Resultat
 from ..controles.outillage import configuration
+from ..controles.projet import doc_vs_code, regles_maison
 
 TITRE ="Defauts dans les fichiers pousses"
 TITRE_ECART = "Ce qui part vs ce qui est lu"
@@ -32,7 +33,7 @@ def rien_ne_part() -> Resultat:
 # ─────────────────────────────────────────────────────────────────────────────
 # FOCUS SUR LES FICHIERS D'UN PUSH
 # ─────────────────────────────────────────────────────────────────────────────
-def _alias(chemin_git: str) -> list[str]:
+def _alias(chemin_git: str, dossier: Path | None = None) -> list[str]:
     """Toutes les façons dont un même fichier peut apparaître dans un rapport.
 
     git parle en chemins depuis la racine du dépôt :
@@ -45,12 +46,21 @@ def _alias(chemin_git: str) -> list[str]:
     ne sont plus écrits en dur. Avec des préfixes figés, le focus ne
     reconnaissait aucun fichier sur un autre projet — et annonçait « aucun
     defaut connu dedans » sans avoir rien pu comparer, juste avant le push.
+
+    ⚠️ Une forme courte peut être un AUTRE fichier : `api/CLAUDE.md` raccourci
+    désigne le `CLAUDE.md` de la racine, et le push de l'un récoltait les
+    remarques sur l'autre. Elle ne vaut alors que pour l'outil qui a tourné
+    dans ce dossier (`dossier`) : lui l'écrit vraiment ainsi.
     """
     chemin = chemin_git.replace("\\", "/")
     formes = [chemin]
     for prefixe in config.PREFIXES_PROJET:
-        if chemin.startswith(prefixe):
-            formes.append(chemin[len(prefixe):])
+        if not chemin.startswith(prefixe):
+            continue
+        courte = chemin[len(prefixe):]
+        if (not (config.RACINE / courte).is_file()
+                or (dossier is not None and dossier == config.RACINE / prefixe)):
+            formes.append(courte)
     return formes
 
 
@@ -155,13 +165,70 @@ def _existe(fichier: str) -> bool:
                for base in filter(None, (config.RACINE, config.SOMMET_GIT)))
 
 
-def focus_sur(resultats: list[Resultat], fichiers: list[str]) -> Resultat:
+# Au-delà, une fusion trop emmêlée : comparer à chaque version coûterait plus
+# que ce que ça apprend, et tout reste compté sur le fichier entier.
+_BASES_MAX = 10
+
+
+def _deja_sur_le_distant(commits: list[str], distant: str | None) -> list[str]:
+    """Les derniers commits que le distant a déjà, juste sous ceux qui partent.
+
+    Vide : on ne sait pas (premier push, push vers une adresse, git muet).
+    """
+    commits = [commit for commit in dict.fromkeys(commits) if commit.strip("0")]
+    if not commits:
+        return []
+    distants = f"--remotes={distant}" if distant else "--remotes"
+    try:
+        sortie = config.git("rev-list", "--boundary", *commits, "--not", distants, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    bases = [ligne[1:] for ligne in sortie.stdout.splitlines() if ligne.startswith("-")]
+    return bases if sortie.returncode == 0 and len(bases) <= _BASES_MAX else []
+
+
+def _contenu(commit: str, fichier: str) -> str | None:
+    """`fichier` tel qu'il est dans `commit`, None s'il n'y est pas."""
+    try:
+        sortie = config.git("cat-file", "blob", f"{commit}:./{fichier}")
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return sortie.stdout if sortie.returncode == 0 else None
+
+
+def _par_age(fichier: str, comptes: list[tuple[dict, int]],
+             bases: list[str]) -> tuple[list[str], list[str]]:
+    """(ce que ce push ajoute, ce qui était déjà là) dans `fichier`, règle par règle.
+
+    On compare des NOMBRES, pas des lignes : une ligne déplacée ne compte pas,
+    une faute de plus compte où qu'elle soit. Plusieurs bases (une fusion) : la
+    plus propre fait foi, une faute n'est ancienne que si elle l'est partout.
+    """
+    avant = [_contenu(base, fichier) for base in bases]
+    ajoutes, anciens = [], []
+    for regle, nb in comptes:
+        deja = min(regles_maison.compter_avant(regle, fichier, texte) for texte in avant)
+        if nb <= deja:
+            anciens.append(regles_maison.dire(regle, nb))
+        else:
+            ajoutes.append(regles_maison.dire(regle, nb)
+                           + (f", dont {nb - deja} de plus avec ce push" if deja else ""))
+    return ajoutes, anciens
+
+
+def focus_sur(resultats: list[Resultat], fichiers: list[str], commits: list[str] = (),
+              distant: str | None = None) -> Resultat:
     """Ne garde, dans tous les rapports, que ce qui touche CES fichiers.
 
     C'est ce qui transforme « 638 couleurs en dur dans le projet » en
     « 3 couleurs en dur dans ce que tu viens de pousser ». Sans ça, un rapport
-    global est illisible : on ne sait pas si le défaut vient de ce push ou
-    traîne depuis six mois.
+    global est illisible.
+
+    ⚠️ Le FICHIER, pas les lignes du push : un défaut peut naître sur une ligne
+    que le push ne touche pas (une fonction retirée casse son appel plus bas).
+    Ne garder que les lignes poussées le tairait. Pour les règles maison, que
+    Lintorn sait recompter, ce qui était déjà sur le distant est mis à part ;
+    pour les outils, le détail dit que le défaut peut être ancien.
     """
     fichiers = [fichier.replace("\\", "/") for fichier in fichiers]
     # Un sous-module n'est pas un fichier du projet : le push n'envoie que sa
@@ -178,19 +245,27 @@ def focus_sur(resultats: list[Resultat], fichiers: list[str]) -> Resultat:
     fichiers = [fichier for fichier in fichiers if fichier not in sous_modules]
     lus = _lus_par_un_controle(resultats, fichiers)
     non_lus = [fichier for fichier in fichiers if fichier not in lus and _existe(fichier)]
-    formes = [forme for fichier in fichiers for forme in _alias(fichier)]
-    # ⚠️ UN CHEMIN ENTIER, pas une sous-chaîne : `app/vues.py` était reconnu
-    # dans `monapp/vues.py` — un défaut du voisin imputé au push.
-    reperes = [re.compile(rf"(?<![\w./-]){re.escape(forme)}(?!\.?[\w/-])")
-               for forme in formes if forme]
     pousses = {fichier.replace("\\", "/") for fichier in fichiers}
-    touches: list[str] = []
+    dossiers = {entree["titre"]: Path(entree["cwd"]) for entree in config.COMMANDES}
+    # Comptés à part : une seule alerte faisait passer tous les doutes du
+    # rapport pour des défauts.
+    defauts: list[str] = []
+    doutes: list[str] = []
+    anciens: list[str] = []
+    bases = (_deja_sur_le_distant(list(commits), distant)
+             if any(resultat.comptes for resultat in resultats) else [])
 
     # Le statut le plus GRAVE parmi ce qui a reellement matche. Rendre
     # « ALERTE » en dur transformait deux `[ ?? ]` — « a confirmer a l'oeil,
     # pas un defaut » — en un `[ !! ]` juste avant le push. Un rouge qu'aucune
     # correction ne peut eteindre apprend a ignorer les rouges.
     gravite = ""
+
+    def noter(resultat: Resultat, ligne: str) -> None:
+        nonlocal gravite
+        (doutes if resultat.statut == "VERIF" else defauts).append(f"[{resultat.titre}] {ligne}")
+        if resultat.statut != "VERIF" or not gravite:
+            gravite = resultat.statut
 
     for resultat in resultats:
         # INDISPONIBLE n'a rien trouve : l'outil n'a pas tourne. Son detail
@@ -202,22 +277,47 @@ def focus_sur(resultats: list[Resultat], fichiers: list[str]) -> Resultat:
         # au-delà du huitième y manquait — le focus le disait propre.
         if resultat.fichiers:
             for fichier, quoi in resultat.fichiers.items():
-                if fichier in pousses:
-                    touches.append(f"[{resultat.titre}] {fichier} : {quoi}")
-                    if resultat.statut != "VERIF" or not gravite:
-                        gravite = resultat.statut
+                if fichier not in pousses:
+                    continue
+                if bases and fichier in resultat.comptes:
+                    ajoutes, deja = _par_age(fichier, resultat.comptes[fichier], bases)
+                    if deja:
+                        anciens.append(f"[{resultat.titre}] {fichier} : {' ; '.join(deja)}")
+                    if not ajoutes:
+                        continue
+                    quoi = " ; ".join(ajoutes)
+                noter(resultat, f"{fichier} : {quoi}")
             continue
         if not resultat.detail:
             continue
+        # ⚠️ UN CHEMIN ENTIER, pas une sous-chaîne : `app/vues.py` était reconnu
+        # dans `monapp/vues.py` — un défaut du voisin imputé au push.
+        reperes = [re.compile(rf"(?<![\w./-]){re.escape(forme)}(?!\.?[\w/-])")
+                   for fichier in fichiers for forme in _alias(fichier, dossiers.get(resultat.titre))
+                   if forme]
+        cloture = ""      # celle du bloc de code en cours, dans un détail en Markdown
+        sans_reproche = False    # section qui nomme ce que le contrôle n'a pas su juger
         for ligne in resultat.detail.splitlines():
             propre = ligne.strip()
+            if resultat.detail_markdown and propre.startswith("```"):
+                if not cloture:
+                    cloture = propre[:len(propre) - len(propre.lstrip("`"))]
+                elif not propre.strip("`") and len(propre) >= len(cloture):
+                    cloture = ""
+                continue
+
+            if resultat.detail_markdown and not cloture and propre.startswith("**"):
+                sans_reproche = propre.startswith((doc_vs_code.NON_LUS, doc_vs_code.NON_VERIFIES))
+            if sans_reproche:
+                continue
 
             # Dans les details que Lintorn ecrit lui-meme, `>` cite la regle et
             # `#` titre la section : c'est de la PROSE. Une citation qui nomme
             # un fichier pousse etait comptee comme un defaut de plus — la
-            # regle apparaissait deux fois. Reserve au markdown maison : la
-            # sortie brute de pytest utilise `>` pour marquer l'assertion.
-            if resultat.detail_markdown and propre[:1] in (">", "#"):
+            # regle apparaissait deux fois. Reserve au markdown maison, HORS de
+            # ses blocs de code : la sortie de pytest utilise `>` pour marquer
+            # l'assertion.
+            if resultat.detail_markdown and not cloture and propre[:1] in (">", "#"):
                 continue
             # ⚠️ Les outils écrivent les chemins avec le séparateur de l'OS :
             # sous Windows, ruff sort `api\outils\noyau.py`. Les formes
@@ -227,10 +327,11 @@ def focus_sur(resultats: list[Resultat], fichiers: list[str]) -> Resultat:
             # dedans » au moment précis où l'on pousse. Un faux vert.
             compare = propre.replace("\\", "/")
             if propre and any(repere.search(compare) for repere in reperes):
-                touches.append(f"[{resultat.titre}] {propre}")
-                if resultat.statut != "VERIF" or not gravite:
-                    gravite = resultat.statut
+                noter(resultat, propre)
 
+    touches = defauts + doutes + anciens
+    # Que de l'ancien : jamais vert sur un défaut connu, mais ce push n'y est pour rien.
+    gravite = gravite or "VERIF"
     titre = TITRE
     apercu = _apercu(non_lus)
     jamais_lus = ("\n\nAucun contrôle de Lintorn ne lit ces fichiers : l'absence de "
@@ -261,14 +362,21 @@ def focus_sur(resultats: list[Resultat], fichiers: list[str]) -> Resultat:
             jamais_lus.strip(), bloquant=False,
         )
 
-    # « defaut » serait faux quand tout vient de VERIF : rien n'est casse,
+    # « defaut » serait faux pour ce qui vient de VERIF : rien n'est casse,
     # il y a des points a regarder.
-    quoi = "point(s) a verifier" if gravite == "VERIF" else "defaut(s)"
+    comptes = ([f"{len(defauts)} defaut(s)"] if defauts else []) + (
+        [f"{len(doutes)} point(s) a verifier"] if doutes else []) + (
+        [f"{len(anciens)} defaut(s) deja la avant ce push"] if anciens else [])
+    sections = [f"{entete}\n" + "\n".join(f"- {t}" for t in lignes) for entete, lignes in (
+        ("DÉFAUTS, comptés sur le fichier entier : sans précision, ils peuvent être plus "
+         "anciens que ce push.", defauts),
+        ("À VÉRIFIER, rien de cassé : des points à relire.", doutes),
+        ("DÉJÀ LÀ avant ce push, qui n'en ajoute pas.", anciens)) if lignes]
     return Resultat(
         titre, gravite,
-        f"{len(touches)} {quoi} dans {len(fichiers)} fichier(s) pousse(s)"
+        f"{', '.join(comptes)} dans {len(fichiers)} fichier(s) pousse(s)"
         + (f", {len(non_lus)} que rien ne lit" if non_lus else ""),
-        "\n".join(f"- {t}" for t in touches) + jamais_lus,
+        "\n\n".join(sections) + jamais_lus,
         bloquant=False,   # informatif : le blocage reste décidé par les contrôles eux-mêmes
     )
 
@@ -283,11 +391,12 @@ def _differe_du_disque(commit: str) -> set[str] | None:
     `--relative` et `-- .` parlent comme le hook, depuis le projet. `^{commit}` :
     un tag annoté y mène. `core.fileMode=false` : un `chmod +x` pas encore
     commité ne change rien à ce que les contrôles lisent, et suffisait à
-    annoncer un écart.
+    annoncer un écart. `--ignore-submodules=dirty` : git irait sinon travailler
+    DANS chaque sous-module, et y lancerait les filtres de son `.git/config`.
     """
     try:
         sortie = config.git("-c", "core.fileMode=false", "diff", "--name-only", "-z", "--relative",
-                            f"{commit}^{{commit}}", "--", ".", timeout=30)
+                            "--ignore-submodules=dirty", f"{commit}^{{commit}}", "--", ".", timeout=30)
     except (OSError, subprocess.SubprocessError):
         return None
     return set(sortie.stdout.split("\0")) - {""} if sortie.returncode == 0 else None

@@ -138,7 +138,9 @@ def lancer(args: list[str], apres_separateur: list[str]) -> int:
                 resultats = [a_jour if r.titre == a_jour.titre else r for r in resultats]
 
         if fichiers:
-            resultats.append(focus.focus_sur(resultats, fichiers))
+            resultats.append(focus.focus_sur(
+                resultats, fichiers, os.environ.get("LINTORN_POUSSE", "").split() if hook else (),
+                os.environ.get("LINTORN_DISTANT")))
         if hook:
             resultats += focus.ecart_avec_le_disque(
                 fichiers, os.environ.get("LINTORN_POUSSE", "").split(),

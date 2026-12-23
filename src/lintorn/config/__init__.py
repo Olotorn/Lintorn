@@ -641,7 +641,7 @@ RACINES_RESOLUTION = [
 #     regle    = "uniquement des variables de theme (var(--bg)...)"
 #     racine   = "front/src"          # relatif à la racine du dépôt
 #     suffixes = [".css"]
-#     motif    = "#[0-9a-fA-F]{3,8}\\b|\\brgba?\\("
+#     motif    = "#[0-9a-fA-F]{3,8}\\b|\\brgba?\\((?!\\s*var\\()"   # `rgba(var(--x), .2)` : permis
 #     exclure  = ["components/shared/plates/"]
 #     bloquant = false                # true = interdire la régression
 # Le fichier dedie aux regles maison.

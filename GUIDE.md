@@ -79,9 +79,9 @@ Lintorn ne te laisse jamais croire qu'une chose a été vérifiée quand elle ne
 
 | Domaine | Contrôles |
 |---|---|
-| **Doc vs code** | chaque chemin cité dans ta documentation existe encore |
+| **Doc vs code** | chaque chemin cité dans ta documentation existe encore. Si le fichier a été renommé, le rapport donne son nouveau nom, retrouvé dans l'historique git |
 | **Mémoire IA vs code** | même traitement pour la mémoire persistante de ton assistant |
-| **Fraîcheur des mémoires** | une mémoire qui cite du code modifié depuis sa dernière vérification |
+| **Fraîcheur des mémoires** | une mémoire qui cite du code modifié depuis sa dernière vérification. Un nom cité seul (`README.md`) vaut pour tous les fichiers de ce nom ; `./README.md` désigne celui de la racine |
 | **Ménage de la mémoire** | au bout de 20 push, te rappelle de faire relire toute sa mémoire à ton assistant. `lintorn menage` note que c'est fait |
 | **Règles maison** | tes propres conventions, appliquées mécaniquement |
 | **Énoncé vs contrôlé** | les règles écrites dans CLAUDE.md qu'aucun contrôle ne fait respecter |
@@ -651,6 +651,10 @@ autorisé SANS vérification complète », avec la raison juste au-dessus :
 - Lintorn ne sait pas ce que tu pousses : la copie du hook date d'une version précédente
   (relance `lintorn hook`), ou l'outil qui l'appelle ne lui transmet pas ce que git envoie ;
 - ce que tu pousses n'est pas ce qu'il y a sur ton disque.
+
+La ligne « Defauts dans les fichiers pousses » compte à part les défauts, les points à vérifier
+et, pour tes règles maison, ce qui était déjà sur le serveur avant ce push. Un défaut trouvé
+par un outil (ruff, tsc…) est compté sur le fichier entier : il peut être plus ancien.
 
 Ce dernier cas : Lintorn lit les fichiers **de ton disque**, git envoie des **commits**. Quand
 les deux diffèrent (une correction pas encore commitée, le push d'une autre branche ou d'un

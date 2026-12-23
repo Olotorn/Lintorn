@@ -127,6 +127,9 @@ def _audit(tmp_path, monkeypatch, commandes):
     monkeypatch.setattr(config, "ETAT", tmp_path / ".lintorn" / "etat.json")
     monkeypatch.setattr(config, "COMMANDES", commandes)
     monkeypatch.setattr(config, "CONTROLES_INTERNES", {"audit_complet": True})
+    # Sans lui, le test s'appuierait sur le `.venv` de ce dépôt : absent, Lintorn
+    # refuse de lancer le Python de la machine, et l'outil lent ne tourne pas.
+    monkeypatch.setattr(config, "VENV_PROJET", tmp_path / ".venv")
     monkeypatch.setattr(lintorn.rapport.markdown, "ecrire_rapport", lambda resultats, hook=False, doc=False: True)
     monkeypatch.setattr("sys.argv", ["lintorn"])
 

@@ -57,6 +57,12 @@ _RX_PROSPECTIF = re.compile(r"(?:<!--|\{/\*|^\s*\.\.)\s*lintorn:prospectif\b", r
 _RX_CODE_EN_LIGNE = re.compile(r"`[^`\n]+`")
 
 
+# Les sections du détail qui ne reprochent rien : elles nomment ce que Lintorn
+# n'a pas su juger. Le focus du push ne les compte pas parmi les points à vérifier.
+NON_LUS = "**NON LUS**"
+NON_VERIFIES = "**NON VÉRIFIÉS**"
+
+
 def _genre_du_document(doc, texte: str, cites: int, absents: int) -> str:
     """Ce qui autorise ce document à citer des fichiers absents, ou "" sinon."""
     if _RX_PROSPECTIF.search(_RX_CODE_EN_LIGNE.sub("", texte)):
@@ -85,7 +91,7 @@ def _docs_ecartes(ecartes: dict[str, list[str]]) -> tuple[str, str]:
         return "", ""
     resume = "".join(f", {len(docs)} doc(s) {raison} non lu(s)"
                      for raison, docs in sorted(ecartes.items()))
-    detail = ("**NON LUS** — ces documents du dépôt n'ont pas été vérifiés : ils "
+    detail = (f"{NON_LUS} — ces documents du dépôt n'ont pas été vérifiés : ils "
               "décrivent autre chose que le projet. La raison est indiquée à chaque "
               "ligne.\n\n"
               + "\n".join(f"- `{doc}` *({raison})*"
@@ -195,6 +201,7 @@ def _verifier_documents(titre: str, documents: list, bloquant_possible: bool,
     # Une seule question à git pour tous les documents : il répond en bloc.
     locaux = chemins_cites._locaux_par_construction(
         [(doc.parent, token) for doc, _, _, absents, _, _ in lus for token in absents], arbre)
+    paires = chemins_cites.renommages() if any(absents for _, _, _, absents, _, _ in lus) else []
 
     for doc, texte, cites, absents, a_part, fonctions_absentes in lus:
         # ── Document PROSPECTIF ──────────────────────────────────────────────
@@ -216,6 +223,7 @@ def _verifier_documents(titre: str, documents: list, bloquant_possible: bool,
         doc_certains: list[str] = []
         doc_incertains: list[str] = []
         doc_locaux = 0
+        doc_renommes = 0
         # La mémoire vit HORS du dépôt : pas de lien cliquable possible,
         # on se contente de son nom de fichier.
         if doc.is_relative_to(config.RACINE):
@@ -235,10 +243,15 @@ def _verifier_documents(titre: str, documents: list, bloquant_possible: bool,
                 doc_locaux += 1
                 non_verifies.append((f"{ligne} *(gitignore : fichier local)*",
                                      "gitignore(s)"))
+                continue
+            nouveaux = chemins_cites.nouveaux_noms(token, doc.parent, paires)
+            if nouveaux:
+                doc_renommes += 1
+                ligne += f" *(renommé en `{'` ou `'.join(nouveaux)}`)*"
             # Une extension explicite = une affirmation vérifiable. Sans extension,
             # ça peut être du texte → consultatif, on ne bloque pas dessus.
-            elif (re.search(r"\.\w{2,4}(:\d|$)", token)
-                  or re.sub(r":\d+(-\d+)?$", "", token).endswith(config.EXTENSIONS)):
+            if (re.search(r"\.\w{2,4}(:\d|$)", token)
+                    or chemins_cites._sans_ligne(token).endswith(config.EXTENSIONS)):
                 doc_certains.append(ligne)
             elif distants and token.split("/")[0] in distants.noms:
                 doc_incertains.append(f"{ligne} *(branche inconnue de git)*")
@@ -251,8 +264,11 @@ def _verifier_documents(titre: str, documents: list, bloquant_possible: bool,
         # Un fichier local reste ABSENT du dépôt pour juger le genre. Le
         # compter présent faisait basculer des documents excusés jusque-là,
         # et remontait leurs exemples en introuvables bloquants.
-        genre = _genre_du_document(doc, texte, cites,
-                                   len(doc_certains) + len(doc_incertains) + doc_locaux)
+        # Un fichier RENOMMÉ, lui, prouve que le document décrit ce projet :
+        # sans ça, renommer tout un dossier excusait la doc qui le raconte.
+        genre = _genre_du_document(
+            doc, texte, cites,
+            len(doc_certains) + len(doc_incertains) + doc_locaux - doc_renommes)
         if genre:
             # Requalifie : on LISTE toujours, on ne bloque plus.
             autre_genre += 1
@@ -292,7 +308,7 @@ def _verifier_documents(titre: str, documents: list, bloquant_possible: bool,
             par_raison[raison] = par_raison.get(raison, 0) + 1
         non_verifies_resume = (f", {len(non_verifies)} non verifie(s) : " + ", ".join(
             f"{n} {raison}" for raison, n in sorted(par_raison.items())))
-        non_verifies_md = ("**NON VÉRIFIÉS** — Lintorn ne peut pas trancher sur ces "
+        non_verifies_md = (f"{NON_VERIFIES} — Lintorn ne peut pas trancher sur ces "
                            "chemins : ils ne comptent ni comme justes, ni comme faux. "
                            "La raison est indiquée à chaque ligne.\n\n"
                            + "\n".join(f"- {x}" for x in sorted({x for x, _ in non_verifies})))

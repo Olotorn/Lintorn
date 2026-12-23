@@ -53,6 +53,18 @@ def est_un_chemin(token: str) -> bool:
     return "/" in token or token.endswith(config.EXTENSIONS)
 
 
+def _sans_ligne(token: str) -> str:
+    """`models.py:17-34` → `models.py`"""
+    return re.sub(r":\d+(-\d+)?$", "", token)
+
+
+def _ecritures_possibles(token: str) -> list[str]:
+    """Un import TS s'écrit sans extension (`utils/dataFormatters`) : on les essaie."""
+    if token.endswith(config.EXTENSIONS):
+        return [token]
+    return [token, *(token + ext for ext in (".ts", ".tsx", ".js", ".jsx", ".py"))]
+
+
 def existe(token: str, index_noms: set[str], depuis: Path | None = None) -> bool:
     """Le chemin cité correspond-il à quelque chose de réel ?
 
@@ -69,12 +81,8 @@ def existe(token: str, index_noms: set[str], depuis: Path | None = None) -> bool
     cassée. Constaté sur un projet réel : 474 faux positifs d'un coup, soit
     un quart des chemins cités. À ce niveau de bruit, plus personne ne lit.
     """
-    token = re.sub(r":\d+(-\d+)?$", "", token)   # `models.py:17-34` → `models.py`
-
-    # Un import TS s'écrit sans extension (`utils/dataFormatters`) → on les essaie
-    candidats = [token]
-    if not token.endswith(config.EXTENSIONS):
-        candidats += [token + ext for ext in (".ts", ".tsx", ".js", ".jsx", ".py")]
+    token = _sans_ligne(token)
+    candidats = _ecritures_possibles(token)
 
     # Le dossier du document passe EN PREMIER : c'est la lecture la plus
     # naturelle d'un lien écrit dans un document.
@@ -147,6 +155,63 @@ def distants_connus() -> Distants:
     return Distants({ligne[0] for ligne in lignes},
                     {ligne.removeprefix("refs/remotes/") for ligne in branches.stdout.split()},
                     {depot[1] for depot in depots if depot})
+
+
+def renommages() -> list[tuple[str, str]]:
+    """Chaque (ancien nom, nouveau nom) que git a vu, du plus vieux au plus récent.
+
+    Le renommage indexé (`git mv` pas encore commité) vient en dernier. Vide si
+    git ne répond pas, ou sans historique (clone superficiel) : c'est une aide
+    à la correction, le chemin mort reste signalé sans elle.
+    """
+    if not config.SOUS_GIT:
+        return []
+    # `--no-rename-empty` : deux fichiers vides (`__init__.py`) se ressemblent
+    # tous, git les marierait au hasard.
+    # `--cached` : comparer au disque lancerait les filtres écrits dans `.git/config`.
+    options = ("-M", "--no-rename-empty", "--diff-filter=R", "--name-status", "-z", "--relative")
+    paires: list[tuple[str, str]] = []
+    for commande in (("log", "--reverse", "--topo-order", "--format="), ("diff", "--cached", "HEAD")):
+        try:
+            sortie = config.git(*commande, *options)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if sortie.returncode != 0:
+            continue
+        # Par trois : « R087 », ancien, nouveau.
+        champs = sortie.stdout.split("\0")
+        paires += zip(champs[1::3], champs[2::3], strict=False)
+    return paires
+
+
+# Au-delà, un nom cité seul (`models.py`) a trop servi pour que git aide.
+_NOUVEAUX_NOMS_MAX = 3
+
+
+def nouveaux_noms(token: str, depuis: Path | None, paires: list[tuple[str, str]]) -> list[str]:
+    """Où est passé un chemin disparu, depuis la racine du projet. Vide si git ne sait pas.
+
+    Que des fichiers qui EXISTENT. Plusieurs quand choisir serait deviner : un
+    nom cité seul a désigné plusieurs fichiers, ou un ancien nom du trajet a
+    été repris (`app.py` → `src/app.py` → `src/coeur.py`, puis un nouveau `src/app.py`).
+    """
+    candidats = _ecritures_possibles(_sans_ligne(token))
+    if "/" in token:
+        cites = {_relatif(racine / candidat) for racine in _racines(depuis) for candidat in candidats}
+        departs = {ancien: rang for rang, (ancien, _) in enumerate(paires) if ancien in cites}
+    else:
+        departs = {ancien: rang for rang, (ancien, _) in enumerate(paires)
+                   if ancien.rpartition("/")[2] in candidats}
+    arrivees: set[str] = set()
+    for nom, rang in departs.items():
+        # À partir de SON dernier renommage seulement : un nom réutilisé plus
+        # tôt par un autre fichier mènerait ailleurs.
+        for ancien, nouveau in paires[rang:]:
+            if ancien == nom:
+                nom = nouveau
+                if (config.RACINE / nom).is_file():
+                    arrivees.add(nom)
+    return sorted(arrivees) if len(arrivees) <= _NOUVEAUX_NOMS_MAX else []
 
 
 # `noyau.lancer()`, `_fiches_memoire()` : une fonction citée sous sa forme d'appel.

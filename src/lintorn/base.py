@@ -273,7 +273,8 @@ class Resultat:
                  bloquant: bool = True, detail_markdown: bool = False,
                  detail_meme_au_vert: bool = False, code_sortie: int | None = None,
                  fichiers: dict[str, str] | None = None, dossier: Path | None = None,
-                 rappel: bool = False):
+                 rappel: bool = False,
+                 comptes: dict[str, list[tuple[dict, int]]] | None = None):
         self.titre = titre
         self.statut = statut
         self.resume = resume
@@ -296,6 +297,9 @@ class Resultat:
         # {fichier du dépôt: ce qu'on y a trouvé}, COMPLET — le détail, lui,
         # peut n'en montrer qu'une partie. C'est ce que lit le focus du push.
         self.fichiers = fichiers or {}
+        # {fichier: [(règle maison, nombre)]} : de quoi recompter la même règle
+        # sur la version d'avant un push, et dire ce qui était déjà là.
+        self.comptes = comptes or {}
         # Le dossier où l'outil a tourné : c'est de là qu'il nomme ses
         # fichiers. Un traducteur en a besoin pour les ramener à la racine.
         self.dossier = dossier

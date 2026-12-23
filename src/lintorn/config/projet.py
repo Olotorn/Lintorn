@@ -54,6 +54,64 @@ def _racine_projet() -> Path:
     return depart
 
 
+def _lancer_git(arguments: tuple[str, ...], cwd: Path, env: dict[str, str], timeout: float = 10,
+                entree: str | None = None) -> subprocess.CompletedProcess:
+    """Le lancement nu, pour `git()` : c'est elle qu'on appelle, et elle qui explique."""
+    return subprocess.run(
+        ["git", "-c", "core.quotePath=false", "-c", "core.fsmonitor=false",
+         "-c", "log.showSignature=false", *arguments],
+        cwd=cwd, capture_output=True, env=env,
+        encoding=sys.getfilesystemencoding(), errors="replace",
+        input=entree, timeout=timeout, check=False,
+    )
+
+
+# Les filtres que le dépôt définit lui-même, par (dossier, GIT_DIR) : les deux
+# désignent le dépôt, et `_sans_le_depot_du_hook` retire le second en route.
+_FILTRES_DU_DEPOT: dict[tuple[Path, str | None], list[str]] = {}
+
+
+def _filtres_du_depot(cwd: Path) -> list[str]:
+    """`filter.x.clean`, `filter.x.process`… écrits dans le `.git/config` du dépôt.
+
+    Ceux de l'utilisateur (`git lfs install`, dans SA config) n'y sont pas.
+    """
+    depot = (cwd, os.environ.get("GIT_DIR"))
+    if depot not in _FILTRES_DU_DEPOT:
+        # `git config` ne lance aucun filtre : l'environnement ordinaire suffit.
+        sortie = _lancer_git(("config", "--show-scope", "-z", "--name-only", "--get-regexp",
+                              r"^filter\."), cwd, dict(os.environ))
+        champs = sortie.stdout.split("\0")
+        _FILTRES_DU_DEPOT[depot] = [
+            cle for portee, cle in zip(champs[::2], champs[1::2], strict=False)
+            if portee in ("local", "worktree")]
+    return _FILTRES_DU_DEPOT[depot]
+
+
+def _environnement_de_git(cwd: Path) -> dict[str, str]:
+    """Ce qui retire à un dépôt piégé les programmes que son `.git/config` ferait lancer.
+
+    - un objet manquant, dans un clone « partiel », part se faire chercher sur
+      le réseau, par la commande de `core.sshCommand` : aucun protocole permis ;
+    - comparer au disque un fichier dont l'heure a changé lance le filtre
+      `clean` : vidé. Par l'environnement, pas par `-c` : un nom de filtre
+      contenant `=` y serait mal lu, et passerait.
+
+    ⚠️ Un vrai filtre posé dans le dépôt (git-crypt, `git lfs install --local`)
+    est vidé aussi : un de ses fichiers touché sans être changé passe pour
+    modifié. Un doute de trop, jamais un vert de trop.
+    """
+    env = {**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "aucun"}
+    deja = env.get("GIT_CONFIG_COUNT", "")
+    rang = int(deja) if deja.isdecimal() else 0
+    for cle in _filtres_du_depot(cwd):
+        env[f"GIT_CONFIG_KEY_{rang}"] = cle
+        env[f"GIT_CONFIG_VALUE_{rang}"] = "false" if cle.endswith(".required") else ""
+        rang += 1
+        env["GIT_CONFIG_COUNT"] = str(rang)
+    return env
+
+
 def git(*arguments: str, cwd: Path | None = None, timeout: float = 10,
         entree: str | None = None) -> subprocess.CompletedProcess:
     """Lance git et lit sa réponse COMME PYTHON LIT LES CHEMINS.
@@ -79,18 +137,19 @@ def git(*arguments: str, cwd: Path | None = None, timeout: float = 10,
     `core.fsmonitor=false` : git LANCE la commande que ce réglage désigne, et
     `.git/config` fait partie d'un dépôt livré en archive. Sans lui, un dépôt
     piégé exécutait son script au premier `git ls-files` de Lintorn — avant
-    tout accord, avant même la première question.
+    tout accord, avant même la première question. `log.showSignature=false`,
+    même raison : `git log` lancerait `gpg.program` sur un commit signé. Le
+    reste des programmes d'un `.git/config` : `_environnement_de_git`.
+    ⚠️ Un `git diff` qui compare au DISQUE doit aussi porter
+    `--ignore-submodules=dirty` : git irait sinon travailler dans chaque
+    sous-module, sans aucune de ces protections.
 
     Ne lève JAMAIS sur un code de sortie : c'est souvent la donnée qu'on
     cherche (`git config --get` sort en 1 quand la clé manque). Lève OSError
     (git absent, dossier inexistant) et TimeoutExpired, comme `subprocess`.
     """
-    return subprocess.run(
-        ["git", "-c", "core.quotePath=false", "-c", "core.fsmonitor=false", *arguments],
-        cwd=cwd or config.RACINE, capture_output=True,
-        encoding=sys.getfilesystemencoding(), errors="replace",
-        input=entree, timeout=timeout, check=False,
-    )
+    cwd = cwd or config.RACINE
+    return _lancer_git(arguments, cwd, _environnement_de_git(cwd), timeout, entree)
 
 
 def _sans_le_depot_du_hook() -> None:

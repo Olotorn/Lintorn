@@ -107,6 +107,63 @@ def test_la_sortie_brute_de_pytest_garde_ses_lignes_en_chevron(monkeypatch):
     assert "assert charger" in lintorn.rapport.focus.focus_sur([brut], ["src/x.py"]).detail
 
 
+def test_la_sortie_de_pytest_rangee_dans_un_bloc_garde_aussi_ses_chevrons(monkeypatch):
+    """Traduite, elle est DANS un détail en Markdown : son bloc de code reste une
+    sortie brute, la prose qui le suit redevient de la prose."""
+    monkeypatch.setattr(config, "PREFIXES_PROJET", [])
+    traduit = base.Resultat("Tests (pytest)", "ALERTE", "", (
+        "**Tests en échec :**\n\n````\n>       assert charger('src/x.py')\n```\n"
+        "# src/x.py, ligne 3\n````\n\n> `src/x.py` est cité ici\n"), detail_markdown=True)
+
+    detail = lintorn.rapport.focus.focus_sur([traduit], ["src/x.py"]).detail
+
+    assert "assert charger" in detail
+    assert "ligne 3" in detail
+    assert "est cité ici" not in detail
+
+
+def test_une_alerte_ne_fait_pas_de_tous_les_doutes_des_defauts(monkeypatch):
+    """« 29 defaut(s) » sur un vrai push : un seul en était un."""
+    monkeypatch.setattr(config, "PREFIXES_PROJET", [])
+    doutes = base.Resultat("Taille des fichiers IA", "VERIF", "", fichiers={
+        "a.md": "90 %", "b.md": "85 %"})
+    casse = base.Resultat("Regles maison", "ALERTE", "", fichiers={"c.css": "couleur en dur : 7"})
+
+    vu = lintorn.rapport.focus.focus_sur([doutes, casse], ["a.md", "b.md", "c.css"])
+
+    assert vu.statut == "ALERTE"
+    assert vu.resume.startswith("1 defaut(s), 2 point(s) a verifier dans 3 fichier(s)"), vu.resume
+    defauts, _, a_verifier = vu.detail.partition("À VÉRIFIER")
+    assert "c.css" in defauts and "a.md" not in defauts, vu.detail
+    assert "a.md" in a_verifier and "b.md" in a_verifier
+
+
+def test_deux_fichiers_du_meme_nom_ne_se_confondent_pas(tmp_path, monkeypatch):
+    """`api/CLAUDE.md` poussé récoltait les remarques sur le `CLAUDE.md` de la racine."""
+    monkeypatch.setattr(config, "RACINE", tmp_path)
+    monkeypatch.setattr(config, "PREFIXES_PROJET", ["api/"])
+    for nom in ("CLAUDE.md", "conftest.py", "api/CLAUDE.md", "api/conftest.py"):
+        (tmp_path / nom).parent.mkdir(exist_ok=True)
+        (tmp_path / nom).write_text("", encoding="utf-8")
+    deux = base.Resultat("Doute", "VERIF", "", "- `CLAUDE.md`\n- `api/CLAUDE.md`")
+    vu = lintorn.rapport.focus.focus_sur([deux], ["api/CLAUDE.md"])
+    assert "[Doute] - `api/CLAUDE.md`" in vu.detail
+    assert "[Doute] - `CLAUDE.md`" not in vu.detail
+
+    racine = base.Resultat("Memoire IA vs code", "VERIF", "", "- [`CLAUDE.md`](../CLAUDE.md) → `x/`",
+                           detail_markdown=True)
+    # Un outil lancé DANS `api/` écrit `conftest.py` pour `api/conftest.py` : le
+    # taire parce que la racine en a un aussi serait un faux vert au push.
+    monkeypatch.setattr(config, "COMMANDES", [{
+        "cle": "code_mort", "titre": "Code mort", "cwd": tmp_path / "api"}])
+    outil = base.Resultat("Code mort", "ALERTE", "", "conftest.py:3: unused function 'x'")
+
+    vu = lintorn.rapport.focus.focus_sur([racine, outil], ["api/CLAUDE.md", "api/conftest.py"])
+
+    assert "→ `x/`" not in vu.detail, vu.detail
+    assert "conftest.py:3" in vu.detail
+
+
 def test_un_outil_absent_n_alimente_pas_le_focus(monkeypatch):
     """INDISPONIBLE = l'outil n'a pas tourne. Son message n'est pas une
     trouvaille sur les fichiers pousses."""

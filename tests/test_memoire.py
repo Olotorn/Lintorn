@@ -138,6 +138,73 @@ def test_du_code_cite_modifie_sans_commit_rend_la_fiche_suspecte(tmp_path, monke
     assert "app.py" in resultat.detail
 
 
+def test_le_focus_nomme_les_fiches_une_ligne_par_fichier_pousse(tmp_path, monkeypatch):
+    """Trois fiches citent `CLAUDE.md` : le focus le répétait trois fois, sans dire quelle
+    fiche relire, et comptait celui de la racine quand on poussait celui de `api/`."""
+    projet, memoire = _projet(tmp_path, monkeypatch, {"CLAUDE.md": "un\n"}, date=f"{HIER} 08:00:00")
+    (projet / "api").mkdir()
+    (projet / "api" / "CLAUDE.md").write_text("deux\n", encoding="utf-8")
+    _git(projet, "add", "-A")
+    _git(projet, "commit", "-qm", "deux", date=f"{HIER} 08:00:00")
+    monkeypatch.setattr(config, "PREFIXES_PROJET", ["api/"])
+    for nom in ("a", "b", "c"):
+        (memoire / f"{nom}.md").write_text(
+            f"verifie_le: {HIER} 09:00\n\nVoir `CLAUDE.md` et `api/CLAUDE.md`.\n", encoding="utf-8")
+    for fichier in ("CLAUDE.md", "api/CLAUDE.md"):
+        (projet / fichier).write_text("change\n", encoding="utf-8")
+
+    vu = focus.focus_sur([_fraicheur(monkeypatch)], ["api/CLAUDE.md"])
+
+    # Aucun contrôle n'a LU le fichier ici : seul ce que le focus cite est en jeu.
+    citations = [ligne for ligne in vu.detail.splitlines() if "Fraicheur memoire" in ligne]
+    assert len(citations) == 1, vu.detail
+    assert citations[0].endswith("api/CLAUDE.md : cité par 3 fiche(s) à relire (a.md, b.md, c.md)")
+
+
+def test_un_nom_seul_vaut_pour_tous_et_point_barre_pour_celui_de_la_racine(tmp_path, monkeypatch):
+    """« les `CLAUDE.md` » en désigne plusieurs : le doute reste, et le rapport dit comment le lever."""
+    projet, memoire = _projet(tmp_path, monkeypatch, {"CLAUDE.md": "un\n"}, date=f"{HIER} 08:00:00")
+    (projet / "api").mkdir()
+    (projet / "api" / "CLAUDE.md").write_text("deux\n", encoding="utf-8")
+    _git(projet, "add", "-A")
+    _git(projet, "commit", "-qm", "deux", date=f"{HIER} 08:00:00")
+    (projet / "api" / "CLAUDE.md").write_text("change\n", encoding="utf-8")
+
+    def cite(nom):
+        (memoire / "fiche.md").write_text(
+            f"verifie_le: {HIER} 09:00\n\nLa règle est dans `{nom}`.\n", encoding="utf-8")
+        return _fraicheur(monkeypatch)
+
+    seul = cite("CLAUDE.md")
+    assert seul.statut == "VERIF", seul.resume
+    assert "écris `./CLAUDE.md` dans la fiche" in seul.detail
+
+    assert cite("./CLAUDE.md").statut == "OK", "un autre CLAUDE.md a change, pas celui de la racine"
+    (projet / "CLAUDE.md").write_text("change\n", encoding="utf-8")
+    racine = cite("./CLAUDE.md")
+    assert racine.statut == "VERIF", racine.resume
+    assert "écris `./" not in racine.detail, "rien a lever : la fiche dit deja lequel"
+
+
+def test_le_focus_ne_compte_pas_ce_que_la_doc_vs_code_n_a_pas_su_juger(tmp_path, monkeypatch):
+    """Un `.env` gitignoré n'est « ni juste ni faux » : le compter à vérifier au push
+    fabriquait un doute que rien ne peut lever. Un vrai chemin mort, lui, reste compté."""
+    projet, _ = _projet(tmp_path, monkeypatch, {
+        ".gitignore": ".env\n", "app.py": "", "util.py": "",
+        "LISEZ.md": "Copier `conf/.env`, voir `app.py`, `util.py` et `api/disparu.py`.\n"})
+    monkeypatch.setattr(config, "PREFIXES_PROJET", [])
+    monkeypatch.setattr(config, "DOCS_A_VERIFIER", [projet / "LISEZ.md"])
+    monkeypatch.setattr(config, "DOCS_ECARTES", {"exclus": ["vieux.md"]})
+    resultat = _controle(monkeypatch, "doc_vs_code", "Doc vs code")
+    assert "gitignore : fichier local" in resultat.detail, "le cas a tester a disparu"
+
+    vu = focus.focus_sur([resultat], ["LISEZ.md", "vieux.md"])
+
+    assert vu.resume.startswith("1 defaut(s) dans 2 fichier(s)"), vu.resume + vu.detail
+    assert "disparu.py" in vu.detail
+    assert "gitignore : fichier local" not in vu.detail
+
+
 def _relire(memoire, cite: str = "`app.py`") -> None:
     """La fiche relue maintenant : ce qui a été écrit avant tombe dans la seconde d'avant.
 

@@ -41,17 +41,25 @@ def _pathspecs_cites(texte: str) -> list[str]:
     sur `nom_du_fichier.md`, donc 0 commit, donc un contrôle qui
     serait resté VERT à jamais. Trouvé par son propre test :
     le pire des bugs, celui qui ne fait rien de visible.
+
+    ⚠️ Un nom nu vaut pour TOUS les fichiers de ce nom, celui de la racine
+    compris : « les `CLAUDE.md` » en désigne trois, et choisir la racine
+    d'office rendrait la fiche sourde aux deux autres. `./CLAUDE.md` désigne
+    celui de la racine, et lui seul.
     """
     texte = re.sub(r"```.*?```", "", texte, flags=re.DOTALL)
     specs: set[str] = set()
 
     for token in re.findall(r"`([^`\n]+)`", texte):
-        token = token.strip().rstrip("/").removeprefix("./")
+        brut = token.strip().rstrip("/")
+        token = brut.removeprefix("./")
         if not chemins_cites.est_un_chemin(token):
             continue
         token = re.sub(r":\d+(-\d+)?$", "", token)
 
-        if "/" in token:
+        if brut.startswith("./") and "/" not in token and (config.RACINE / token).is_file():
+            specs.add(f":(literal){token}")
+        elif "/" in token:
             for racine in config.RACINES_RESOLUTION:
                 cible = racine / token
                 if cible.exists():
@@ -117,7 +125,9 @@ def _non_commites(pathspecs: list[str]) -> set[str] | None:
     modifies: set[str] = set()
     for indexe in ((), ("--cached",)):
         try:
-            sortie = config.git("diff", "--name-only", "--relative", "-z", *indexe,
+            # `--ignore-submodules=dirty` : voir `_differe_du_disque`.
+            sortie = config.git("diff", "--name-only", "--relative", "-z",
+                                "--ignore-submodules=dirty", *indexe,
                                 "--", *pathspecs, timeout=30)
         except (OSError, subprocess.SubprocessError):
             return None
@@ -229,6 +239,11 @@ def _liste(fichiers: list[str]) -> str:
     return lignes
 
 
+def _fiches_a_relire(fiches: list[str]) -> str:
+    reste = f" et {len(fiches) - 4} autre(s)" if len(fiches) > 4 else ""
+    return f"cité par {len(fiches)} fiche(s) à relire ({', '.join(fiches[:4])}{reste})"
+
+
 def controle_fraicheur_memoire() -> Resultat:
     """Une mémoire dont le code cité a bougé depuis sa dernière vérification.
 
@@ -268,6 +283,8 @@ def _controle_fraicheur_memoire() -> Resultat:
                         bloquant=False)
 
     suspectes: list[str] = []
+    par_fichier: dict[str, list[str]] = {}    # code changé → les fiches qui le citent
+    homonymes: set[str] = set()               # cités seuls, à la racine ET ailleurs
     jamais: list[str] = []
     injoignables: list[str] = []
     illisibles: list[str] = []
@@ -346,6 +363,12 @@ def _controle_fraicheur_memoire() -> Resultat:
             fraiches += 1
             continue
 
+        for nom in sorted({*(touches if nb else ()), *tires, *modifies}):
+            par_fichier.setdefault(nom, []).append(doc.name)
+            seul = nom.rpartition("/")[2]
+            if seul != nom and f":(glob)**/{seul}" in pathspecs and (config.RACINE / seul).is_file():
+                homonymes.add(seul)
+
         quand = f"{jour} {heure}" if heure else f"{jour} (sans heure : toute la journee compte)"
         raisons = []
         if nb:
@@ -381,6 +404,11 @@ def _controle_fraicheur_memoire() -> Resultat:
         detail += ("**À RELIRE** — du code cité a changé depuis la dernière "
                    "vérification. Ce n'est pas une erreur : c'est un doute.\n\n")
         detail += "\n".join(suspectes)
+        if homonymes:
+            nom = min(homonymes)
+            detail += (f"\n\nUn nom cité seul vaut pour tous les fichiers de ce nom : `{nom}` en "
+                       f"désigne plusieurs ici. Pour ne parler que de celui de la racine, écris "
+                       f"`./{nom}` dans la fiche.")
     if jamais:
         if suspectes:
             detail += "\n\n"
@@ -408,4 +436,7 @@ def _controle_fraicheur_memoire() -> Resultat:
         detail += "\n".join(f"- `{n}`" for n in illisibles)
 
     # VERIF et pas ALERTE : rien n'est cassé, il y a des choses à regarder.
-    return Resultat(titre, "VERIF", resume, detail, bloquant=False, detail_markdown=True)
+    # `fichiers` : le focus du push lisait sinon les lignes du détail une à une,
+    # le même fichier autant de fois que de fiches, sans jamais nommer la fiche.
+    return Resultat(titre, "VERIF", resume, detail, bloquant=False, detail_markdown=True,
+                    fichiers={nom: _fiches_a_relire(fiches) for nom, fiches in par_fichier.items()})
